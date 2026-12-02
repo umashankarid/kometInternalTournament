@@ -17,7 +17,17 @@
   </div>
   <dl class="meta">
     <dt>Dates</dt><dd>{{ t['start_date'] }}{% if t['end_date'] != t['start_date'] %} → {{ t['end_date'] }}{% endif %}</dd>
-    <dt>Type</dt><dd>{{ 'Americano (partners drawn, no partner asked)' if t['americano'] else 'Standard' }}</dd>
+    <dt>Type</dt>
+    <dd>
+      {% if t['americano'] %}<span class="badge mixed">Americano</span> partners are drawn, no partner asked
+      {% else %}<span class="badge">Standard</span> players may enter a partner{% endif %}
+      <form method="post" action="{{ url_for('admin_set_format', tid=t['id']) }}" class="inline">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="format" value="{{ 'standard' if t['americano'] else 'americano' }}">
+        <button class="btn secondary small" type="submit">
+          {{ 'Switch to Standard' if t['americano'] else 'Mark as Americano' }}</button>
+      </form>
+    </dd>
     <dt>Register by</dt><dd>{{ t['registration_deadline'] }}</dd>
     <dt>Cancel by</dt><dd>{{ t['cancellation_deadline'] }}</dd>
     <dt>Total entries</dt><dd>{{ total }}</dd>

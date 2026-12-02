@@ -627,6 +627,19 @@ def create_app(test_config=None):
         return render_template('admin_tournament_form.html', form=form, editing=True, t=t,
                                category_types=CATEGORY_TYPES, formats=TOURNAMENT_FORMATS, defaults=(), posted_cats=[])
 
+    @app.post('/admin/tournament/<int:tid>/format')
+    @admin_required
+    def admin_set_format(tid):
+        t = get_tournament_or_404(tid)
+        fmt = request.form.get('format', '')
+        if fmt not in dict(TOURNAMENT_FORMATS):
+            abort(400, 'Invalid tournament type.')
+        get_db().execute('UPDATE tournaments SET format = ? WHERE id = ?', (fmt, tid))
+        get_db().commit()
+        flash(f'"{t["name"]}" is now an {fmt.capitalize()} tournament.' if fmt == 'americano'
+              else f'"{t["name"]}" is now a Standard tournament.', 'success')
+        return redirect(url_for('admin_tournament', tid=tid))
+
     @app.post('/admin/tournament/<int:tid>/delete')
     @admin_required
     def admin_delete_tournament(tid):

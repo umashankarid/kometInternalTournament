@@ -296,7 +296,8 @@ def test_admin_can_edit_format(app, client):
     post(client, f'/admin/tournament/{tid}/edit', {
         'name': 'Spring Open', 'start_date': iso(10), 'end_date': iso(11), 'registration_deadline': iso(5),
         'cancellation_deadline': iso(3), 'format': 'americano'}, page=f'/admin/tournament/{tid}/edit')
-    assert b'Americano (partners drawn' in client.get(f'/admin/tournament/{tid}').data
+    page = client.get(f'/admin/tournament/{tid}').get_data(as_text=True)
+    assert 'Switch to Standard' in page and 'partners are drawn' in page
 
 
 def test_admin_cannot_register_and_sees_no_register_buttons(app, client):
@@ -361,3 +362,46 @@ def test_legacy_database_is_migrated(tmp_path):
     c = app.test_client()
     assert login(c, *ADMIN).status_code == 302 and c.get('/admin').status_code == 200
     assert signup(c.application.test_client(), 'new@example.com').status_code == 302  # insert into migrated table
+
+
+def test_admin_can_switch_existing_tournament_to_americano_and_back(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client, name='Existing Cup')          # created as Standard
+    cats = category_ids(app, tid)
+    page = client.get(f'/admin/tournament/{tid}').get_data(as_text=True)
+    assert 'Mark as Americano' in page and f'/admin/tournament/{tid}/format' in page
+    assert 'Standard' in client.get('/admin').get_data(as_text=True)
+
+    post(client, '/logout')
+    signup(client)
+    assert 'name="partner_name"' in client.get(f'/tournament/{tid}').get_data(as_text=True)
+    post(client, '/logout')
+
+    login(client, *ADMIN)                                        # flip an EXISTING tournament
+    r = post(client, f'/admin/tournament/{tid}/format', {'format': 'americano'}, page=f'/admin/tournament/{tid}')
+    assert r.status_code == 302
+    page = client.get(f'/admin/tournament/{tid}').get_data(as_text=True)
+    assert 'Switch to Standard' in page and 'Mark as Americano' not in page
+    assert 'Americano' in client.get('/admin').get_data(as_text=True)
+
+    post(client, '/logout')
+    login(client, 'p1@example.com', 'password1')
+    assert 'name="partner_name"' not in client.get(f'/tournament/{tid}').get_data(as_text=True)
+    post(client, f'/tournament/{tid}/register', {'category_id': cats['Doubles'], 'partner_name': 'X'},
+         page=f'/tournament/{tid}')
+    assert 'X' not in client.get('/my').get_data(as_text=True).split('Doubles')[-1].split('</tr>')[0]
+    post(client, '/logout')
+
+    login(client, *ADMIN)                                        # and back to Standard
+    post(client, f'/admin/tournament/{tid}/format', {'format': 'standard'}, page=f'/admin/tournament/{tid}')
+    assert 'Mark as Americano' in client.get(f'/admin/tournament/{tid}').get_data(as_text=True)
+
+
+def test_format_endpoint_rejects_bad_value_and_non_admin(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client)
+    assert post(client, f'/admin/tournament/{tid}/format', {'format': 'knockout'},
+                page=f'/admin/tournament/{tid}').status_code == 400
+    post(client, '/logout')
+    signup(client)
+    assert post(client, f'/admin/tournament/{tid}/format', {'format': 'americano'}, page='/').status_code == 403
