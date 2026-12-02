@@ -261,7 +261,7 @@ def test_americano_never_asks_for_or_stores_partner(app, client):
     post(client, '/logout')
     signup(client)
     page = client.get(f'/tournament/{tid}').get_data(as_text=True)
-    assert 'name="partner_name"' not in page and 'partners are drawn' in page
+    assert 'name="partner_name"' not in page and 'partners are drawn' not in page and 'no partner needed' not in page
     # even a hand-crafted POST with a partner name must not store it
     post(client, f'/tournament/{tid}/register', {'category_id': cats['Doubles'], 'partner_name': 'Sneaky'},
          page=f'/tournament/{tid}')
@@ -405,3 +405,20 @@ def test_format_endpoint_rejects_bad_value_and_non_admin(app, client):
     post(client, '/logout')
     signup(client)
     assert post(client, f'/admin/tournament/{tid}/format', {'format': 'americano'}, page='/').status_code == 403
+
+
+def test_registration_page_groups_singles_and_doubles(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client)
+    post(client, f'/admin/tournament/{tid}/categories', {'name': "Women's Singles", 'type': 'singles'},
+         page=f'/admin/tournament/{tid}')
+    post(client, '/logout')
+    signup(client)
+    html = client.get(f'/tournament/{tid}').get_data(as_text=True)
+    i_singles, i_doubles = html.index('>Singles</h2>'), html.index('>Doubles</h2>')
+    assert i_singles < i_doubles
+    singles_block, doubles_block = html[i_singles:i_doubles], html[i_doubles:]
+    assert "Women&#39;s Singles" in singles_block and 'Doubles' not in singles_block.replace('>Singles<', '')
+    assert 'Mixed Doubles' in doubles_block and 'Singles' not in doubles_block
+    assert singles_block.count('name="partner_name"') == 0       # singles never ask for a partner
+    assert doubles_block.count('name="partner_name"') >= 2       # standard doubles/mixed do

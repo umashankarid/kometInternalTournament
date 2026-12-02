@@ -1,64 +1,99 @@
 {% extends 'base.html' %}
 {% block title %}{{ t['name'] }}{% endblock %}
-{% block content %}
-<div class="card">
-  <div class="card-head">
-    <h1>{{ t['name'] }}</h1>
-    <div>
-      {% if t['americano'] %}<span class="badge mixed">Americano</span>{% endif %}
-    {% if t['finished'] %}<span class="badge grey">Finished</span>
-    {% elif t['registration_open'] %}<span class="badge green">Registration open</span>
-    {% else %}<span class="badge red">Registration closed</span>{% endif %}
-    </div>
-  </div>
-  <dl class="meta">
-    <dt>Dates</dt><dd>{{ t['start_date'] }}{% if t['end_date'] != t['start_date'] %} → {{ t['end_date'] }}{% endif %}</dd>
-    <dt>Register by</dt><dd>{{ t['registration_deadline'] }}</dd>
-    <dt>Cancel by</dt><dd>{{ t['cancellation_deadline'] }}</dd>
-  </dl>
-</div>
 
-<h2 class="section">Categories</h2>
-{% if not current_user and t['registration_open'] %}
-  <p class="flash info"><a href="{{ url_for('login') }}">Log in</a> or <a href="{{ url_for('register') }}">sign up</a> to register.</p>
-{% endif %}
-
-{% for c in categories %}
+{# One row per category: name + entry count on the left, the action on the right. #}
+{% macro entry_row(c) %}
   {% set reg = mine.get(c['id']) %}
-  <div class="card">
-    <div class="card-head">
-      <h3>{{ c['name'] }} <span class="badge {{ c['type'] }}">{{ c['type'] }}</span></h3>
-      <span class="muted">{{ c['entries'] }} registered</span>
+  {% set needs_partner = c['type'] != 'singles' and not t['americano'] %}
+  <div class="entry {{ 'is-registered' if reg }}">
+    <div class="entry-info">
+      <div class="entry-name">
+        {{ c['name'] }}
+        {% if c['type'] == 'mixed' %}<span class="badge mixed">Mixed</span>{% endif %}
+      </div>
+      <div class="entry-sub">
+        {{ c['entries'] }} registered
+        {% if reg and needs_partner %} · Partner: <strong>{{ reg['partner_name'] or 'Open to any partner' }}</strong>{% endif %}
+      </div>
     </div>
-    {% if reg %}
-      <p>✅ You are registered{% if c['type'] != 'singles' and not t['americano'] %} —
-        partner: <strong>{{ reg['partner_name'] or 'open to any partner' }}</strong>{% endif %}</p>
-      {% if t['cancellation_open'] %}
-        <form method="post" action="{{ url_for('cancel_registration', rid=reg['id']) }}" class="inline"
-              onsubmit="return confirm('Cancel your registration for {{ c['name']|e }}?');">
+
+    <div class="entry-action">
+      {% if reg %}
+        <span class="pill ok">✓ Registered</span>
+        {% if t['cancellation_open'] %}
+          <form method="post" action="{{ url_for('cancel_registration', rid=reg['id']) }}" class="inline"
+                onsubmit="return confirm('Cancel your registration for {{ c['name']|e }}?');">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="back" value="tournament">
+            <button class="btn outline-danger small" type="submit">Cancel</button>
+          </form>
+        {% else %}
+          <span class="muted small-text">Cancellation closed</span>
+        {% endif %}
+      {% elif not t['registration_open'] %}
+        <span class="pill closed">Closed</span>
+      {% elif current_user %}
+        <form method="post" action="{{ url_for('register_category', tid=t['id']) }}" class="register-form">
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <input type="hidden" name="back" value="tournament">
-          <button class="btn danger" type="submit">Cancel registration</button>
+          <input type="hidden" name="category_id" value="{{ c['id'] }}">
+          {% if needs_partner %}
+            <input name="partner_name" maxlength="100" placeholder="Partner name (optional)"
+                   aria-label="Partner name (optional)">
+          {% endif %}
+          <button class="btn" type="submit">Register</button>
         </form>
       {% else %}
-        <p class="muted">The cancellation deadline has passed.</p>
+        <a class="btn secondary small" href="{{ url_for('login') }}">Log in to register</a>
       {% endif %}
-    {% elif current_user and t['registration_open'] %}
-      <form method="post" action="{{ url_for('register_category', tid=t['id']) }}" class="row">
-        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-        <input type="hidden" name="category_id" value="{{ c['id'] }}">
-        {% if c['type'] != 'singles' and not t['americano'] %}
-          <input name="partner_name" maxlength="100" placeholder="Partner name (optional — leave empty if open to any partner)">
-        {% elif c['type'] != 'singles' %}
-          <span class="muted">Americano — partners are drawn, no partner needed.</span>
-        {% endif %}
-        <button class="btn" type="submit">Register</button>
-      </form>
-    {% elif not t['registration_open'] %}
-      <p class="muted">Registration is closed.</p>
-    {% endif %}
+    </div>
   </div>
-{% else %}
-  <p class="muted">The admin has not added categories yet.</p>
-{% endfor %}
+{% endmacro %}
+
+{% block content %}
+<section class="hero">
+  <div class="hero-top">
+    <h1>{{ t['name'] }}</h1>
+    <div class="hero-badges">
+      {% if t['americano'] %}<span class="badge mixed">Americano</span>{% endif %}
+      {% if t['finished'] %}<span class="badge grey">Finished</span>
+      {% elif t['registration_open'] %}<span class="badge green">Registration open</span>
+      {% else %}<span class="badge red">Registration closed</span>{% endif %}
+    </div>
+  </div>
+  <div class="facts">
+    <div class="fact"><span class="fact-label">Tournament dates</span>
+      <span class="fact-value">{{ t['start_date'] }}{% if t['end_date'] != t['start_date'] %} – {{ t['end_date'] }}{% endif %}</span></div>
+    <div class="fact"><span class="fact-label">Register by</span>
+      <span class="fact-value">{{ t['registration_deadline'] }}</span></div>
+    <div class="fact"><span class="fact-label">Cancel by</span>
+      <span class="fact-value">{{ t['cancellation_deadline'] }}</span></div>
+  </div>
+</section>
+
+{% if not current_user and t['registration_open'] %}
+  <div class="login-banner">
+    <span>Log in or create an account to register for this tournament.</span>
+    <span>
+      <a class="btn small" href="{{ url_for('login') }}">Log in</a>
+      <a class="btn secondary small" href="{{ url_for('register') }}">Sign up</a>
+    </span>
+  </div>
+{% endif %}
+
+{% set singles = categories | selectattr('type', 'equalto', 'singles') | list %}
+{% set doubles = categories | rejectattr('type', 'equalto', 'singles') | list %}
+
+{% if singles %}
+  <h2 class="group-title">Singles</h2>
+  <div class="entry-list">{% for c in singles %}{{ entry_row(c) }}{% endfor %}</div>
+{% endif %}
+
+{% if doubles %}
+  <h2 class="group-title">Doubles</h2>
+  <div class="entry-list">{% for c in doubles %}{{ entry_row(c) }}{% endfor %}</div>
+{% endif %}
+
+{% if not categories %}
+  <p class="muted">Categories have not been announced yet.</p>
+{% endif %}
 {% endblock %}
