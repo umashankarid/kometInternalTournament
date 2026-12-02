@@ -17,6 +17,7 @@
   </div>
   <dl class="meta">
     <dt>Dates</dt><dd>{{ t['start_date'] }}{% if t['end_date'] != t['start_date'] %} → {{ t['end_date'] }}{% endif %}</dd>
+    <dt>Type</dt><dd>{{ 'Americano (partners drawn, no partner asked)' if t['americano'] else 'Standard' }}</dd>
     <dt>Register by</dt><dd>{{ t['registration_deadline'] }}</dd>
     <dt>Cancel by</dt><dd>{{ t['cancellation_deadline'] }}</dd>
     <dt>Total entries</dt><dd>{{ total }}</dd>
@@ -54,15 +55,14 @@
   {% if by_cat[c['id']] %}
   <div class="table-wrap">
   <table>
-    <thead><tr><th>Player</th><th>Gender</th><th>DOB</th><th>Age</th><th>Email</th><th>Phone</th>
+    <thead><tr><th>Player</th><th>Gender</th><th>Age group</th><th>Email</th><th>Phone</th>
       {% if c['type'] != 'singles' %}<th>Partner</th>{% endif %}<th>Registered</th><th></th></tr></thead>
     <tbody>
     {% for e in by_cat[c['id']] %}
       <tr>
         <td>{{ e.row['player'] }}</td>
         <td>{{ e.row['gender'] }}</td>
-        <td>{{ e.row['dob'] }}</td>
-        <td>{{ e.age }}</td>
+        <td>{{ e.row['age_group'] }}</td>
         <td>{{ e.row['email'] }}</td>
         <td>{{ e.row['phone'] }}</td>
         {% if c['type'] != 'singles' %}<td>{{ e.partner }}</td>{% endif %}

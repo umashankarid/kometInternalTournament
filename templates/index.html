@@ -5,10 +5,13 @@
 {% macro card(t) %}
 <div class="card">
   <div class="card-head">
-    <h2><a href="{{ url_for('tournament_detail', tid=t['id']) }}">{{ t['name'] }}</a></h2>
+    <h2><a href="{{ url_for('admin_tournament' if current_user and current_user['is_admin'] else 'tournament_detail', tid=t['id']) }}">{{ t['name'] }}</a></h2>
+    <div>
+      {% if t['americano'] %}<span class="badge mixed">Americano</span>{% endif %}
     {% if t['finished'] %}<span class="badge grey">Finished</span>
     {% elif t['registration_open'] %}<span class="badge green">Registration open</span>
     {% else %}<span class="badge red">Registration closed</span>{% endif %}
+    </div>
   </div>
   <dl class="meta">
     <dt>Dates</dt><dd>{{ t['start_date'] }}{% if t['end_date'] != t['start_date'] %} → {{ t['end_date'] }}{% endif %}</dd>
@@ -18,7 +21,11 @@
   <p>
     {% for c in t['categories'] %}<span class="badge {{ c['type'] }}">{{ c['name'] }}</span> {% else %}<em>No categories yet</em>{% endfor %}
   </p>
-  <a class="btn" href="{{ url_for('tournament_detail', tid=t['id']) }}">View &amp; register</a>
+  {% if current_user and current_user['is_admin'] %}
+    <a class="btn" href="{{ url_for('admin_tournament', tid=t['id']) }}">Entries &amp; edit</a>
+  {% else %}
+    <a class="btn" href="{{ url_for('tournament_detail', tid=t['id']) }}">View &amp; register</a>
+  {% endif %}
 </div>
 {% endmacro %}
 

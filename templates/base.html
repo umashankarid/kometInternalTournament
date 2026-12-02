@@ -12,8 +12,8 @@
   <nav>
     <a href="{{ url_for('index') }}">Tournaments</a>
     {% if current_user %}
-      <a href="{{ url_for('my_registrations') }}">My registrations</a>
-      {% if current_user['is_admin'] %}<a href="{{ url_for('admin_home') }}">Admin</a>{% endif %}
+      {% if current_user['is_admin'] %}<a href="{{ url_for('admin_home') }}">Admin</a>
+      {% else %}<a href="{{ url_for('my_registrations') }}">My registrations</a>{% endif %}
       <form method="post" action="{{ url_for('logout') }}" class="inline">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <button class="link" type="submit">Log out ({{ current_user['name'] }})</button>

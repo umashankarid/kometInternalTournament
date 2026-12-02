@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
     phone TEXT NOT NULL,
     gender TEXT NOT NULL,
-    dob TEXT NOT NULL,
+    dob TEXT NOT NULL DEFAULT '',          -- legacy, no longer collected
+    age_group TEXT NOT NULL DEFAULT 'Senior',
     password_hash TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS tournaments (
     end_date TEXT NOT NULL,
     registration_deadline TEXT NOT NULL,
     cancellation_deadline TEXT NOT NULL,
+    format TEXT NOT NULL DEFAULT 'standard',
     created_at TEXT NOT NULL
 );
 
@@ -73,6 +75,9 @@ CREATE INDEX IF NOT EXISTS idx_registrations_category ON registrations(category_
 
 CATEGORY_TYPES = ('singles', 'doubles', 'mixed')
 GENDERS = ('Male', 'Female', 'Other')
+AGE_GROUPS = ('Junior', 'Senior')          # Junior = below 18
+TOURNAMENT_FORMATS = (('standard', 'Standard (players pick their own partner)'),
+                      ('americano', 'Americano (partners are drawn, no partner needed)'))
 DEFAULT_CATEGORIES = (('Singles', 'singles'), ('Doubles', 'doubles'), ('Mixed Doubles', 'mixed'))
 
 EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
@@ -89,11 +94,14 @@ def parse_date(value):
         return None
 
 
-def age_on(dob_str, ref):
+def legacy_age_group(dob_str):
+    """Age group for accounts created before the Junior/Senior choice existed."""
     dob = parse_date(dob_str)
-    if not dob or not ref:
-        return ''
-    return ref.year - dob.year - ((ref.month, ref.day) < (dob.month, dob.day))
+    if not dob:
+        return 'Senior'
+    today = date.today()
+    age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+    return 'Junior' if age < 18 else 'Senior'
 
 
 def now_iso():
@@ -167,20 +175,44 @@ def create_app(test_config=None):
         if db is not None:
             db.close()
 
+    def migrate(conn):
+        """Upgrade databases created by earlier versions. Safe to run from several workers."""
+        def columns(table):
+            return [r[1] for r in conn.execute(f'PRAGMA table_info({table})').fetchall()]
+
+        def add_column(table, ddl):
+            try:
+                conn.execute(f'ALTER TABLE {table} ADD COLUMN {ddl}')
+                conn.commit()
+                return True
+            except sqlite3.OperationalError as exc:   # another worker added it first
+                if 'duplicate column' in str(exc).lower():
+                    return False
+                raise
+
+        if 'age_group' not in columns('users') and add_column('users', "age_group TEXT NOT NULL DEFAULT 'Senior'"):
+            for row in conn.execute('SELECT id, dob FROM users').fetchall():
+                conn.execute('UPDATE users SET age_group = ? WHERE id = ?', (legacy_age_group(row['dob']), row['id']))
+            conn.commit()
+            logger.info('Migrated users: added age_group (derived from stored date of birth)')
+        if 'format' not in columns('tournaments'):
+            add_column('tournaments', "format TEXT NOT NULL DEFAULT 'standard'")
+
     def init_db():
         conn = connect()
         try:
             conn.execute('PRAGMA journal_mode=WAL')
             conn.executescript(SCHEMA)
+            migrate(conn)
             email = app.config['ADMIN_EMAIL'].strip().lower()
             password = app.config['ADMIN_PASSWORD']
             if email and password:
                 # Idempotent on purpose: gunicorn boots several workers at once and
                 # each runs this. INSERT OR IGNORE avoids a check-then-insert race.
                 cur = conn.execute(
-                    'INSERT OR IGNORE INTO users (name, email, phone, gender, dob, password_hash, is_admin, created_at) '
-                    'VALUES (?, ?, ?, ?, ?, ?, 1, ?)',
-                    (app.config['ADMIN_NAME'], email, '-', 'Other', '1970-01-01',
+                    'INSERT OR IGNORE INTO users (name, email, phone, gender, dob, age_group, password_hash, '
+                    'is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)',
+                    (app.config['ADMIN_NAME'], email, '-', 'Other', '', 'Senior',
                      generate_password_hash(password), now_iso()))
                 if cur.rowcount:
                     logger.info('Seeded admin user %s', email)
@@ -259,6 +291,7 @@ def create_app(test_config=None):
         d['registration_open'] = today <= parse_date(row['registration_deadline'])
         d['cancellation_open'] = today <= parse_date(row['cancellation_deadline'])
         d['finished'] = today > parse_date(row['end_date'])
+        d['americano'] = row['format'] == 'americano'
         return d
 
     def get_tournament_or_404(tid):
@@ -288,15 +321,19 @@ def create_app(test_config=None):
             if dates['cancellation_deadline'] > dates['start_date']:
                 errors.append('Cancellation deadline must be on or before the start date.')
         data = {'name': name}
+        fmt = form.get('format', 'standard')
+        if fmt not in dict(TOURNAMENT_FORMATS):
+            errors.append('Please choose a valid tournament type.')
+        data['format'] = fmt
         data.update({k: (v.isoformat() if v else '') for k, v in dates.items()})
         return data, errors
 
     def registration_rows(where='', params=()):
         sql = (
             'SELECT r.id AS registration_id, r.partner_name, r.created_at AS registered_at, '
-            't.id AS tournament_id, t.name AS tournament, t.start_date, '
+            't.id AS tournament_id, t.name AS tournament, t.start_date, t.format AS tournament_format, '
             'c.id AS category_id, c.name AS category, c.type AS category_type, '
-            'u.id AS user_id, u.name AS player, u.email, u.phone, u.gender, u.dob '
+            'u.id AS user_id, u.name AS player, u.email, u.phone, u.gender, u.age_group '
             'FROM registrations r '
             'JOIN categories c ON c.id = r.category_id '
             'JOIN tournaments t ON t.id = c.tournament_id '
@@ -307,28 +344,30 @@ def create_app(test_config=None):
     def partner_text(row):
         if row['category_type'] == 'singles':
             return ''
+        if row['tournament_format'] == 'americano':
+            return 'Americano (partner drawn)'
         return row['partner_name'] or 'Open to any partner'
 
     def build_workbook(rows, include_users=False):
         wb = Workbook()
         ws = wb.active
         ws.title = 'Registrations'
-        headers = ['Tournament', 'Tournament start', 'Category', 'Type', 'Player', 'Email', 'Phone',
-                   'Gender', 'Date of birth', 'Age at tournament start', 'Partner', 'Registered at']
+        headers = ['Tournament', 'Tournament type', 'Tournament start', 'Category', 'Type', 'Player', 'Email',
+                   'Phone', 'Gender', 'Age group', 'Partner', 'Registered at']
         ws.append(headers)
         for row in rows:
-            start = parse_date(row['start_date'])
-            ws.append([xl(row['tournament']), row['start_date'], xl(row['category']), row['category_type'],
-                       xl(row['player']), xl(row['email']), xl(row['phone']), row['gender'], row['dob'],
-                       age_on(row['dob'], start), xl(partner_text(row)), row['registered_at']])
+            ws.append([xl(row['tournament']), row['tournament_format'].capitalize(), row['start_date'],
+                       xl(row['category']), row['category_type'], xl(row['player']), xl(row['email']),
+                       xl(row['phone']), row['gender'], row['age_group'], xl(partner_text(row)),
+                       row['registered_at']])
         sheets = [(ws, headers)]
         if include_users:
             us = wb.create_sheet('Users')
-            uheaders = ['Name', 'Email', 'Phone', 'Gender', 'Date of birth', 'Age today', 'Admin', 'Joined']
+            uheaders = ['Name', 'Email', 'Phone', 'Gender', 'Age group', 'Admin', 'Joined']
             us.append(uheaders)
             for u in get_db().execute('SELECT * FROM users ORDER BY name').fetchall():
-                us.append([xl(u['name']), xl(u['email']), xl(u['phone']), u['gender'], u['dob'],
-                           age_on(u['dob'], date.today()), 'Yes' if u['is_admin'] else '', u['created_at']])
+                us.append([xl(u['name']), xl(u['email']), xl(u['phone']), u['gender'], u['age_group'],
+                           'Yes' if u['is_admin'] else '', u['created_at']])
             sheets.append((us, uheaders))
         for sheet, hdrs in sheets:
             for cell in sheet[1]:
@@ -378,7 +417,7 @@ def create_app(test_config=None):
             email = form.get('email', '').strip().lower()
             phone = form.get('phone', '').strip()
             gender = form.get('gender', '')
-            dob = parse_date(form.get('dob'))
+            age_group = form.get('age_group', '')
             password = form.get('password', '')
             errors = []
             if not name or len(name) > 100:
@@ -389,8 +428,8 @@ def create_app(test_config=None):
                 errors.append('A valid phone number is required (digits, spaces, +, -, brackets).')
             if gender not in GENDERS:
                 errors.append('Please select a gender.')
-            if dob is None or dob >= date.today() or dob.year < 1900:
-                errors.append('A valid date of birth in the past is required.')
+            if age_group not in AGE_GROUPS:
+                errors.append('Please choose Junior or Senior.')
             if len(password) < 8:
                 errors.append('Password must be at least 8 characters.')
             if password != form.get('password2', ''):
@@ -399,9 +438,9 @@ def create_app(test_config=None):
                 try:
                     db = get_db()
                     cur = db.execute(
-                        'INSERT INTO users (name, email, phone, gender, dob, password_hash, created_at) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?)',
-                        (name, email, phone, gender, dob.isoformat(), generate_password_hash(password), now_iso()))
+                        'INSERT INTO users (name, email, phone, gender, dob, age_group, password_hash, created_at) '
+                        "VALUES (?, ?, ?, ?, '', ?, ?, ?)",
+                        (name, email, phone, gender, age_group, generate_password_hash(password), now_iso()))
                     db.commit()
                 except sqlite3.IntegrityError:
                     errors.append('An account with this email already exists.')
@@ -412,7 +451,7 @@ def create_app(test_config=None):
                     return redirect(url_for('index'))
             for err in errors:
                 flash(err, 'error')
-        return render_template('register.html', form=form, genders=GENDERS)
+        return render_template('register.html', form=form, genders=GENDERS, age_groups=AGE_GROUPS)
 
     @app.route('/login', methods=['GET', 'POST'])
     def login():
@@ -445,6 +484,8 @@ def create_app(test_config=None):
 
     @app.get('/tournament/<int:tid>')
     def tournament_detail(tid):
+        if g.user and g.user['is_admin']:       # admins manage, they don't register
+            return redirect(url_for('admin_tournament', tid=tid))
         t = get_tournament_or_404(tid)
         categories = get_db().execute(
             'SELECT c.*, (SELECT COUNT(*) FROM registrations r WHERE r.category_id = c.id) AS entries '
@@ -460,6 +501,8 @@ def create_app(test_config=None):
     @app.post('/tournament/<int:tid>/register')
     @login_required
     def register_category(tid):
+        if g.user['is_admin']:
+            abort(403, 'Admins cannot register for tournaments.')
         t = get_tournament_or_404(tid)
         if not t['registration_open']:
             flash('Registration for this tournament is closed.', 'error')
@@ -469,8 +512,8 @@ def create_app(test_config=None):
         if cat is None:
             abort(404, 'Category not found.')
         partner = ' '.join(request.form.get('partner_name', '').split())[:100]
-        if cat['type'] == 'singles':
-            partner = ''
+        if cat['type'] == 'singles' or t['americano']:
+            partner = ''     # singles: no partner; Americano: partners are drawn, never asked
         try:
             db = get_db()
             db.execute('INSERT INTO registrations (category_id, user_id, partner_name, created_at) '
@@ -502,6 +545,8 @@ def create_app(test_config=None):
     @app.get('/my')
     @login_required
     def my_registrations():
+        if g.user['is_admin']:
+            return redirect(url_for('admin_home'))
         rows = registration_rows('WHERE r.user_id = ?', (g.user['id'],))
         items = []
         for r in rows:
@@ -534,9 +579,9 @@ def create_app(test_config=None):
                 db = get_db()
                 cur = db.execute(
                     'INSERT INTO tournaments (name, start_date, end_date, registration_deadline, '
-                    'cancellation_deadline, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+                    'cancellation_deadline, format, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
                     (data['name'], data['start_date'], data['end_date'], data['registration_deadline'],
-                     data['cancellation_deadline'], now_iso()))
+                     data['cancellation_deadline'], data['format'], now_iso()))
                 tid = cur.lastrowid
                 # Categories can be entered right in the create form (parallel lists).
                 names = request.form.getlist('cat_name')
@@ -557,7 +602,7 @@ def create_app(test_config=None):
             for err in errors:
                 flash(err, 'error')
         return render_template('admin_tournament_form.html', form=form, editing=False,
-                               category_types=CATEGORY_TYPES, defaults=DEFAULT_CATEGORIES,
+                               category_types=CATEGORY_TYPES, formats=TOURNAMENT_FORMATS, defaults=DEFAULT_CATEGORIES,
                                posted_cats=list(zip(request.form.getlist('cat_name'),
                                                     request.form.getlist('cat_type'))))
 
@@ -571,16 +616,16 @@ def create_app(test_config=None):
             if not errors:
                 get_db().execute(
                     'UPDATE tournaments SET name = ?, start_date = ?, end_date = ?, registration_deadline = ?, '
-                    'cancellation_deadline = ? WHERE id = ?',
+                    'cancellation_deadline = ?, format = ? WHERE id = ?',
                     (data['name'], data['start_date'], data['end_date'], data['registration_deadline'],
-                     data['cancellation_deadline'], tid))
+                     data['cancellation_deadline'], data['format'], tid))
                 get_db().commit()
                 flash('Tournament updated.', 'success')
                 return redirect(url_for('admin_tournament', tid=tid))
             for err in errors:
                 flash(err, 'error')
         return render_template('admin_tournament_form.html', form=form, editing=True, t=t,
-                               category_types=CATEGORY_TYPES, defaults=(), posted_cats=[])
+                               category_types=CATEGORY_TYPES, formats=TOURNAMENT_FORMATS, defaults=(), posted_cats=[])
 
     @app.post('/admin/tournament/<int:tid>/delete')
     @admin_required
@@ -600,8 +645,7 @@ def create_app(test_config=None):
         regs = registration_rows('WHERE t.id = ?', (tid,))
         by_cat = {c['id']: [] for c in categories}
         for r in regs:
-            by_cat[r['category_id']].append({
-                'row': r, 'partner': partner_text(r), 'age': age_on(r['dob'], parse_date(r['start_date']))})
+            by_cat[r['category_id']].append({'row': r, 'partner': partner_text(r)})
         return render_template('admin_tournament.html', t=t, categories=categories, by_cat=by_cat,
                                category_types=CATEGORY_TYPES, total=len(regs))
 

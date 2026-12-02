@@ -20,9 +20,16 @@
         {% for g in genders %}<option value="{{ g }}" {{ 'selected' if form.get('gender') == g }}>{{ g }}</option>{% endfor %}
       </select>
     </label>
-    <label>Date of birth
-      <input type="date" name="dob" required max="{{ today }}" value="{{ form.get('dob', '') }}" autocomplete="bday">
-    </label>
+    <fieldset class="choice">
+      <legend>Age group</legend>
+      {% for ag in age_groups %}
+        <label class="radio">
+          <input type="radio" name="age_group" value="{{ ag }}" required {{ 'checked' if form.get('age_group') == ag }}>
+          <span><strong>{{ ag }}</strong>
+            {% if ag == 'Junior' %}— below 18 years{% else %}— 18 years or older{% endif %}</span>
+        </label>
+      {% endfor %}
+    </fieldset>
     <label>Password (min 8 characters)
       <input type="password" name="password" required minlength="8" autocomplete="new-password">
     </label>

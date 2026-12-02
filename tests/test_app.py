@@ -46,20 +46,20 @@ def login(client, email, password):
     return post(client, '/login', {'email': email, 'password': password})
 
 
-def signup(client, email='p1@example.com', name='Player One', dob='2000-06-15'):
+def signup(client, email='p1@example.com', name='Player One', age_group='Senior'):
     return post(client, '/register', {
         'name': name, 'email': email, 'phone': '+46 70 123 4567', 'gender': 'Female',
-        'dob': dob, 'password': 'password1', 'password2': 'password1'}, page='/register')
+        'age_group': age_group, 'password': 'password1', 'password2': 'password1'}, page='/register')
 
 
 def iso(days):
     return (date.today() + timedelta(days=days)).isoformat()
 
 
-def make_tournament(client, name='Spring Open', reg=5, cancel=3, start=10, end=11):
+def make_tournament(client, name='Spring Open', reg=5, cancel=3, start=10, end=11, fmt='standard'):
     r = post(client, '/admin/tournament/new', {
         'name': name, 'start_date': iso(start), 'end_date': iso(end),
-        'registration_deadline': iso(reg), 'cancellation_deadline': iso(cancel),
+        'registration_deadline': iso(reg), 'cancellation_deadline': iso(cancel), 'format': fmt,
         'cat_name': ['Singles', 'Doubles', 'Mixed Doubles'], 'cat_type': ['singles', 'doubles', 'mixed'],
     }, page='/admin/tournament/new')
     assert r.status_code == 302
@@ -94,7 +94,7 @@ def test_csrf_required(client):
 
 
 def test_signup_validation_and_duplicate(client):
-    bad = post(client, '/register', {'name': '', 'email': 'nope', 'phone': 'x', 'gender': '', 'dob': '2999-01-01',
+    bad = post(client, '/register', {'name': '', 'email': 'nope', 'phone': 'x', 'gender': '', 'age_group': 'Teen',
                                      'password': 'short', 'password2': 'other'}, page='/register')
     assert bad.status_code == 200
     assert signup(client).status_code == 302
@@ -200,7 +200,7 @@ def test_excel_export(app, client):
     tid = make_tournament(client, name='=Evil Cup')
     cats = category_ids(app, tid)
     post(client, '/logout')
-    signup(client, 'x@example.com', '=HYPERLINK("http://evil")', dob='2000-06-15')
+    signup(client, 'x@example.com', '=HYPERLINK("http://evil")', age_group='Junior')
     post(client, f'/tournament/{tid}/register', {'category_id': cats['Doubles'], 'partner_name': 'Bob'},
          page=f'/tournament/{tid}')
     post(client, '/logout')
@@ -211,13 +211,13 @@ def test_excel_export(app, client):
     ws = load_workbook(io.BytesIO(r.data))['Registrations']
     header = [c.value for c in ws[1]]
     row = dict(zip(header, [c.value for c in ws[2]]))
-    assert row['Category'] == 'Doubles' and row['Partner'] == 'Bob' and row['Date of birth'] == '2000-06-15'
-    start = date.today() + timedelta(days=10)
-    assert row['Age at tournament start'] == start.year - 2000 - ((start.month, start.day) < (6, 15))
+    assert row['Category'] == 'Doubles' and row['Partner'] == 'Bob' and row['Age group'] == 'Junior'
+    assert 'Date of birth' not in header and row['Tournament type'] == 'Standard'
     assert row['Player'].startswith("'=") and row['Tournament'].startswith("'=")  # formula injection neutralised
 
     wb = load_workbook(io.BytesIO(client.get('/admin/export.xlsx').data))
     assert wb.sheetnames == ['Registrations', 'Users']
+    assert 'Age group' in [c.value for c in wb['Users'][1]]
 
 
 def test_admin_category_and_tournament_management(app, client):
@@ -235,3 +235,129 @@ def test_admin_category_and_tournament_management(app, client):
     assert b'Renamed' in client.get(f'/admin/tournament/{tid}').data
     post(client, f'/admin/tournament/{tid}/delete', page=f'/admin/tournament/{tid}')
     assert client.get(f'/admin/tournament/{tid}').status_code == 404
+
+
+# ---------------------------------------------------------------- new rules
+def test_signup_has_junior_senior_and_no_dob(client):
+    html = client.get('/register').get_data(as_text=True)
+    assert 'name="dob"' not in html and 'Date of birth' not in html
+    assert 'value="Junior"' in html and 'below 18' in html and 'value="Senior"' in html
+    missing = post(client, '/register', {
+        'name': 'N', 'email': 'n@example.com', 'phone': '0701234567', 'gender': 'Male',
+        'password': 'password1', 'password2': 'password1'}, page='/register')
+    assert missing.status_code == 200 and b'Junior or Senior' in missing.data
+    assert signup(client, 'jr@example.com', 'Kid', age_group='Junior').status_code == 302
+    import sqlite3
+    conn = sqlite3.connect(client.application.config['DB_PATH'])
+    assert conn.execute("SELECT age_group FROM users WHERE email='jr@example.com'").fetchone()[0] == 'Junior'
+    conn.close()
+
+
+def test_americano_never_asks_for_or_stores_partner(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client, name='Americano Night', fmt='americano')
+    assert b'Americano' in client.get(f'/admin/tournament/{tid}').data
+    cats = category_ids(app, tid)
+    post(client, '/logout')
+    signup(client)
+    page = client.get(f'/tournament/{tid}').get_data(as_text=True)
+    assert 'name="partner_name"' not in page and 'partners are drawn' in page
+    # even a hand-crafted POST with a partner name must not store it
+    post(client, f'/tournament/{tid}/register', {'category_id': cats['Doubles'], 'partner_name': 'Sneaky'},
+         page=f'/tournament/{tid}')
+    post(client, f'/tournament/{tid}/register', {'category_id': cats['Mixed Doubles']}, page=f'/tournament/{tid}')
+    my = client.get('/my').get_data(as_text=True)
+    assert 'Sneaky' not in my and 'Americano (partner drawn)' in my
+    import sqlite3
+    conn = sqlite3.connect(app.config['DB_PATH'])
+    assert conn.execute("SELECT COUNT(*) FROM registrations WHERE partner_name != ''").fetchone()[0] == 0
+    conn.close()
+
+
+def test_standard_tournament_still_asks_for_partner(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client, fmt='standard')
+    post(client, '/logout')
+    signup(client)
+    assert 'name="partner_name"' in client.get(f'/tournament/{tid}').get_data(as_text=True)
+
+
+def test_invalid_tournament_format_rejected(client):
+    login(client, *ADMIN)
+    r = post(client, '/admin/tournament/new', {
+        'name': 'X', 'start_date': iso(10), 'end_date': iso(11), 'registration_deadline': iso(5),
+        'cancellation_deadline': iso(3), 'format': 'knockout'}, page='/admin/tournament/new')
+    assert r.status_code == 200 and b'valid tournament type' in r.data
+
+
+def test_admin_can_edit_format(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client)
+    post(client, f'/admin/tournament/{tid}/edit', {
+        'name': 'Spring Open', 'start_date': iso(10), 'end_date': iso(11), 'registration_deadline': iso(5),
+        'cancellation_deadline': iso(3), 'format': 'americano'}, page=f'/admin/tournament/{tid}/edit')
+    assert b'Americano (partners drawn' in client.get(f'/admin/tournament/{tid}').data
+
+
+def test_admin_cannot_register_and_sees_no_register_buttons(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client)
+    cats = category_ids(app, tid)
+    home = client.get('/').get_data(as_text=True)
+    assert 'View &amp; register' not in home and 'Entries &amp; edit' in home
+    assert 'My registrations' not in home and f'/admin/tournament/{tid}' in home
+    r = client.get(f'/tournament/{tid}')                       # public page redirects admins to manage page
+    assert r.status_code == 302 and r.headers['Location'].endswith(f'/admin/tournament/{tid}')
+    assert client.get('/my').status_code == 302
+    forbidden = post(client, f'/tournament/{tid}/register', {'category_id': cats['Singles']}, page='/admin')
+    assert forbidden.status_code == 403
+    import sqlite3
+    conn = sqlite3.connect(app.config['DB_PATH'])
+    assert conn.execute('SELECT COUNT(*) FROM registrations').fetchone()[0] == 0
+    conn.close()
+
+
+def test_normal_user_still_sees_view_and_register(app, client):
+    login(client, *ADMIN)
+    make_tournament(client)
+    post(client, '/logout')
+    home = client.get('/').get_data(as_text=True)
+    assert 'View &amp; register' in home and 'Entries &amp; edit' not in home
+
+
+def test_legacy_database_is_migrated(tmp_path):
+    """A DB created by the first version (dob column, no age_group/format) keeps working."""
+    import sqlite3
+    path = tmp_path / 'tournaments.db'
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE COLLATE NOCASE, phone TEXT NOT NULL, gender TEXT NOT NULL,
+            dob TEXT NOT NULL, password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL);
+        CREATE TABLE tournaments (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            start_date TEXT NOT NULL, end_date TEXT NOT NULL, registration_deadline TEXT NOT NULL,
+            cancellation_deadline TEXT NOT NULL, created_at TEXT NOT NULL);
+    """)
+    junior_dob = date(date.today().year - 12, 1, 1).isoformat()
+    senior_dob = date(date.today().year - 30, 1, 1).isoformat()
+    for email, dob in (('kid@example.com', junior_dob), ('adult@example.com', senior_dob), ('bad@example.com', '')):
+        conn.execute("INSERT INTO users (name,email,phone,gender,dob,password_hash,created_at) "
+                     "VALUES ('n',?,'1','Male',?,'x','now')", (email, dob))
+    conn.execute("INSERT INTO tournaments (name,start_date,end_date,registration_deadline,cancellation_deadline,"
+                 "created_at) VALUES ('Old','2030-01-02','2030-01-03','2030-01-01','2030-01-01','now')")
+    conn.commit()
+    conn.close()
+
+    for _ in range(2):   # second start must be a no-op
+        app = create_app({'DATA_DIR': str(tmp_path), 'SECRET_KEY': 't',
+                          'ADMIN_EMAIL': ADMIN[0], 'ADMIN_PASSWORD': ADMIN[1]})
+    conn = sqlite3.connect(path)
+    groups = dict(conn.execute('SELECT email, age_group FROM users').fetchall())
+    assert groups['kid@example.com'] == 'Junior' and groups['adult@example.com'] == 'Senior'
+    assert groups['bad@example.com'] == 'Senior' and groups[ADMIN[0]] == 'Senior'
+    assert conn.execute("SELECT format FROM tournaments").fetchone()[0] == 'standard'
+    conn.close()
+    c = app.test_client()
+    assert login(c, *ADMIN).status_code == 302 and c.get('/admin').status_code == 200
+    assert signup(c.application.test_client(), 'new@example.com').status_code == 302  # insert into migrated table

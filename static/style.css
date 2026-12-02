@@ -45,3 +45,7 @@ table { width: 100%; border-collapse: collapse; background: var(--card); }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 14px; vertical-align: middle; }
 th { background: #f0f3f8; font-size: 13px; }
 .nowrap { white-space: nowrap; }
+fieldset.choice { border: 1px solid var(--border); border-radius: 8px; margin: 0 0 12px; padding: 8px 12px 4px; }
+fieldset.choice legend { font-weight: 600; font-size: 14px; padding: 0 6px; }
+label.radio { display: flex; align-items: flex-start; gap: 10px; font-weight: 400; margin-bottom: 8px; cursor: pointer; }
+label.radio input { width: auto; margin-top: 3px; }

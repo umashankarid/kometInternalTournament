@@ -8,6 +8,15 @@
     <label>Tournament name
       <input name="name" required maxlength="120" value="{{ form.get('name', '') }}">
     </label>
+    <label>Tournament type
+      <select name="format">
+        {% for key, label in formats %}
+          <option value="{{ key }}" {{ 'selected' if form.get('format', 'standard') == key }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <p class="muted">With <strong>Americano</strong>, players are not asked for a partner when registering for
+      Doubles or Mixed categories.</p>
     <div class="grid2">
       <label>Start date
         <input type="date" name="start_date" required value="{{ form.get('start_date', '') }}">
@@ -25,7 +34,8 @@
 
     {% if not editing %}
     <h3>Categories</h3>
-    <p class="muted">Singles has no partner; Doubles and Mixed let players enter an optional partner name.
+    <p class="muted">Singles has no partner. In a Standard tournament Doubles and Mixed let players enter an
+      optional partner name; in an Americano tournament no partner is asked.
       You can also add categories later.</p>
     <div id="cats">
       {% set rows = posted_cats if posted_cats else defaults %}

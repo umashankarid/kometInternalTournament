@@ -4,9 +4,12 @@
 <div class="card">
   <div class="card-head">
     <h1>{{ t['name'] }}</h1>
+    <div>
+      {% if t['americano'] %}<span class="badge mixed">Americano</span>{% endif %}
     {% if t['finished'] %}<span class="badge grey">Finished</span>
     {% elif t['registration_open'] %}<span class="badge green">Registration open</span>
     {% else %}<span class="badge red">Registration closed</span>{% endif %}
+    </div>
   </div>
   <dl class="meta">
     <dt>Dates</dt><dd>{{ t['start_date'] }}{% if t['end_date'] != t['start_date'] %} → {{ t['end_date'] }}{% endif %}</dd>
@@ -28,7 +31,7 @@
       <span class="muted">{{ c['entries'] }} registered</span>
     </div>
     {% if reg %}
-      <p>✅ You are registered{% if c['type'] != 'singles' %} —
+      <p>✅ You are registered{% if c['type'] != 'singles' and not t['americano'] %} —
         partner: <strong>{{ reg['partner_name'] or 'open to any partner' }}</strong>{% endif %}</p>
       {% if t['cancellation_open'] %}
         <form method="post" action="{{ url_for('cancel_registration', rid=reg['id']) }}" class="inline"
@@ -44,8 +47,10 @@
       <form method="post" action="{{ url_for('register_category', tid=t['id']) }}" class="row">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <input type="hidden" name="category_id" value="{{ c['id'] }}">
-        {% if c['type'] != 'singles' %}
+        {% if c['type'] != 'singles' and not t['americano'] %}
           <input name="partner_name" maxlength="100" placeholder="Partner name (optional — leave empty if open to any partner)">
+        {% elif c['type'] != 'singles' %}
+          <span class="muted">Americano — partners are drawn, no partner needed.</span>
         {% endif %}
         <button class="btn" type="submit">Register</button>
       </form>
