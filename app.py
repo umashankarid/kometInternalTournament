@@ -26,11 +26,13 @@ logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                     format='[%(asctime)s] [%(levelname)s] %(message)s')
 logger = logging.getLogger(__name__)
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
+# Email and phone are deliberately NOT unique: a parent may register several children
+# with the same contact details. login_name is the unique identity used to log in.
+USERS_COLUMNS = """
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    login_name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     name TEXT NOT NULL,
-    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    email TEXT NOT NULL,
     phone TEXT NOT NULL,
     gender TEXT NOT NULL,
     dob TEXT NOT NULL DEFAULT '',          -- legacy, no longer collected
@@ -38,7 +40,10 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
-);
+"""
+
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS users ({USERS_COLUMNS});
 
 CREATE TABLE IF NOT EXISTS tournaments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,6 +86,7 @@ TOURNAMENT_FORMATS = (('standard', 'Standard (players pick their own partner)'),
                       ('americano', 'Americano (partners are drawn, no partner needed)'))
 DEFAULT_CATEGORIES = (('Singles', 'singles'), ('Doubles', 'doubles'), ('Mixed Doubles', 'mixed'))
 
+LOGIN_NAME_RE = re.compile(r'^[A-Za-z0-9._-]{3,30}$')
 EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
 PHONE_RE = re.compile(r'^\+?[0-9][0-9 \-()]{5,19}$')
 
@@ -199,6 +205,31 @@ def create_app(test_config=None):
         if 'format' not in columns('tournaments'):
             add_column('tournaments', "format TEXT NOT NULL DEFAULT 'standard'")
 
+        if 'login_name' not in columns('users'):
+            # SQLite cannot drop a UNIQUE constraint, so rebuild the table (documented 12-step procedure).
+            # Foreign keys must be OFF, otherwise dropping users would cascade-delete every registration.
+            conn.commit()
+            conn.execute('PRAGMA foreign_keys=OFF')
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+                if 'login_name' not in columns('users'):          # another worker may have finished first
+                    conn.execute(f'CREATE TABLE users_new ({USERS_COLUMNS})')
+                    conn.execute(
+                        'INSERT INTO users_new (id, login_name, name, email, phone, gender, dob, age_group, '
+                        'password_hash, is_admin, created_at) '
+                        'SELECT id, email, name, email, phone, gender, dob, age_group, password_hash, is_admin, '
+                        'created_at FROM users')
+                    conn.execute('DROP TABLE users')
+                    conn.execute('ALTER TABLE users_new RENAME TO users')
+                    logger.info('Migrated users: added login_name (existing accounts log in with their old email); '
+                                'email/phone are no longer unique')
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.execute('PRAGMA foreign_keys=ON')
+
     def init_db():
         conn = connect()
         try:
@@ -211,13 +242,13 @@ def create_app(test_config=None):
                 # Idempotent on purpose: gunicorn boots several workers at once and
                 # each runs this. INSERT OR IGNORE avoids a check-then-insert race.
                 cur = conn.execute(
-                    'INSERT OR IGNORE INTO users (name, email, phone, gender, dob, age_group, password_hash, '
-                    'is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)',
-                    (app.config['ADMIN_NAME'], email, '-', 'Other', '', 'Senior',
+                    'INSERT OR IGNORE INTO users (login_name, name, email, phone, gender, dob, age_group, '
+                    'password_hash, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+                    (email, app.config['ADMIN_NAME'], email, '-', 'Other', '', 'Senior',
                      generate_password_hash(password), now_iso()))
                 if cur.rowcount:
                     logger.info('Seeded admin user %s', email)
-                conn.execute('UPDATE users SET is_admin = 1 WHERE email = ?', (email,))
+                conn.execute('UPDATE users SET is_admin = 1 WHERE login_name = ?', (email,))
                 conn.commit()
             else:
                 logger.warning('ADMIN_EMAIL / ADMIN_PASSWORD not set - no admin account will be created')
@@ -334,7 +365,7 @@ def create_app(test_config=None):
             'SELECT r.id AS registration_id, r.partner_name, r.created_at AS registered_at, '
             't.id AS tournament_id, t.name AS tournament, t.start_date, t.format AS tournament_format, '
             'c.id AS category_id, c.name AS category, c.type AS category_type, '
-            'u.id AS user_id, u.name AS player, u.email, u.phone, u.gender, u.age_group '
+            'u.id AS user_id, u.login_name, u.name AS player, u.email, u.phone, u.gender, u.age_group '
             'FROM registrations r '
             'JOIN categories c ON c.id = r.category_id '
             'JOIN tournaments t ON t.id = c.tournament_id '
@@ -353,21 +384,21 @@ def create_app(test_config=None):
         wb = Workbook()
         ws = wb.active
         ws.title = 'Registrations'
-        headers = ['Tournament', 'Tournament type', 'Tournament start', 'Category', 'Type', 'Player', 'Email',
-                   'Phone', 'Gender', 'Age group', 'Partner', 'Registered at']
+        headers = ['Tournament', 'Tournament type', 'Tournament start', 'Category', 'Type', 'Player', 'Login name',
+                   'Email', 'Phone', 'Gender', 'Age group', 'Partner', 'Registered at']
         ws.append(headers)
         for row in rows:
             ws.append([xl(row['tournament']), row['tournament_format'].capitalize(), row['start_date'],
-                       xl(row['category']), row['category_type'], xl(row['player']), xl(row['email']),
+                       xl(row['category']), row['category_type'], xl(row['player']), xl(row['login_name']), xl(row['email']),
                        xl(row['phone']), row['gender'], row['age_group'], xl(partner_text(row)),
                        row['registered_at']])
         sheets = [(ws, headers)]
         if include_users:
             us = wb.create_sheet('Users')
-            uheaders = ['Name', 'Email', 'Phone', 'Gender', 'Age group', 'Admin', 'Joined']
+            uheaders = ['Name', 'Login name', 'Email', 'Phone', 'Gender', 'Age group', 'Admin', 'Joined']
             us.append(uheaders)
             for u in get_db().execute('SELECT * FROM users ORDER BY name').fetchall():
-                us.append([xl(u['name']), xl(u['email']), xl(u['phone']), u['gender'], u['age_group'],
+                us.append([xl(u['name']), xl(u['login_name']), xl(u['email']), xl(u['phone']), u['gender'], u['age_group'],
                            'Yes' if u['is_admin'] else '', u['created_at']])
             sheets.append((us, uheaders))
         for sheet, hdrs in sheets:
@@ -408,12 +439,32 @@ def create_app(test_config=None):
         past = [t for t in tournaments if t['finished']]
         return render_template('index.html', upcoming=upcoming, past=past)
 
+    availability_hits = {}
+
+    @app.get('/api/login-name-available')
+    def login_name_available():
+        """Live check used by the sign-up form. Lightly rate limited to discourage scraping."""
+        now = time.time()
+        hits = [t for t in availability_hits.get(request.remote_addr, []) if now - t < 60]
+        if len(hits) >= 60:
+            return jsonify({'valid': False, 'available': False, 'message': 'Too many checks - wait a moment.'}), 429
+        hits.append(now)
+        availability_hits[request.remote_addr] = hits
+        name = request.args.get('name', '').strip()
+        if not LOGIN_NAME_RE.match(name):
+            return jsonify({'valid': False, 'available': False,
+                            'message': '3-30 characters: letters, digits, dot, underscore or hyphen.'})
+        taken = get_db().execute('SELECT 1 FROM users WHERE login_name = ?', (name,)).fetchone() is not None
+        return jsonify({'valid': True, 'available': not taken,
+                        'message': f'"{name}" is already taken.' if taken else f'"{name}" is available.'})
+
     @app.route('/register', methods=['GET', 'POST'])
     def register():
         if g.user:
             return redirect(url_for('index'))
         form = request.form if request.method == 'POST' else {}
         if request.method == 'POST':
+            login_name = form.get('login_name', '').strip()
             name = form.get('name', '').strip()
             email = form.get('email', '').strip().lower()
             phone = form.get('phone', '').strip()
@@ -421,6 +472,8 @@ def create_app(test_config=None):
             age_group = form.get('age_group', '')
             password = form.get('password', '')
             errors = []
+            if not LOGIN_NAME_RE.match(login_name):
+                errors.append('Login name must be 3-30 characters: letters, digits, dot, underscore or hyphen.')
             if not name or len(name) > 100:
                 errors.append('Name is required (max 100 characters).')
             if not EMAIL_RE.match(email) or len(email) > 150:
@@ -439,12 +492,13 @@ def create_app(test_config=None):
                 try:
                     db = get_db()
                     cur = db.execute(
-                        'INSERT INTO users (name, email, phone, gender, dob, age_group, password_hash, created_at) '
-                        "VALUES (?, ?, ?, ?, '', ?, ?, ?)",
-                        (name, email, phone, gender, age_group, generate_password_hash(password), now_iso()))
+                        'INSERT INTO users (login_name, name, email, phone, gender, dob, age_group, password_hash, '
+                        "created_at) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?)",
+                        (login_name, name, email, phone, gender, age_group, generate_password_hash(password),
+                         now_iso()))
                     db.commit()
                 except sqlite3.IntegrityError:
-                    errors.append('An account with this email already exists.')
+                    errors.append('That login name is already taken - please choose another.')
                 else:
                     session.clear()
                     session['user_id'] = cur.lastrowid
@@ -459,15 +513,15 @@ def create_app(test_config=None):
         if g.user:
             return redirect(url_for('index'))
         if request.method == 'POST':
-            email = request.form.get('email', '').strip().lower()
-            key = (request.remote_addr, email)
+            login_name = request.form.get('login_name', '').strip().lower()
+            key = (request.remote_addr, login_name)
             now = time.time()
             attempts = [t for t in failed_logins.get(key, []) if now - t < LOGIN_WINDOW_SECONDS]
             failed_logins[key] = attempts
             if len(attempts) >= LOGIN_MAX_FAILS:
                 flash('Too many failed attempts. Try again in a few minutes.', 'error')
                 return render_template('login.html'), 429
-            user = get_db().execute('SELECT * FROM users WHERE email = ?', (email,)).fetchone()
+            user = get_db().execute('SELECT * FROM users WHERE login_name = ?', (login_name,)).fetchone()
             if user and check_password_hash(user['password_hash'], request.form.get('password', '')):
                 failed_logins.pop(key, None)
                 session.clear()
@@ -475,7 +529,7 @@ def create_app(test_config=None):
                 return redirect(url_for('admin_home') if user['is_admin'] else url_for('index'))
             attempts.append(now)
             failed_logins[key] = attempts
-            flash('Invalid email or password.', 'error')
+            flash('Invalid login name or password.', 'error')
         return render_template('login.html')
 
     @app.post('/logout')
@@ -751,6 +805,84 @@ def create_app(test_config=None):
     def admin_export_all():
         buf = build_workbook(registration_rows(), include_users=True)
         return send_xlsx(buf, 'komet_tournaments_all_registrations.xlsx')
+
+    # ---------------------------------------------------------- admin: users
+    @app.get('/admin/users')
+    @admin_required
+    def admin_users():
+        rows = get_db().execute(
+            'SELECT u.*, (SELECT COUNT(*) FROM registrations r WHERE r.user_id = u.id) AS entries '
+            'FROM users u ORDER BY u.name COLLATE NOCASE, u.login_name').fetchall()
+        return render_template('admin_users.html', users=rows, genders=GENDERS, age_groups=AGE_GROUPS)
+
+    def get_user_or_404(uid):
+        row = get_db().execute('SELECT * FROM users WHERE id = ?', (uid,)).fetchone()
+        if row is None:
+            abort(404, 'User not found.')
+        return row
+
+    @app.route('/admin/users/<int:uid>/edit', methods=['GET', 'POST'])
+    @admin_required
+    def admin_edit_user(uid):
+        user = get_user_or_404(uid)
+        form = request.form if request.method == 'POST' else user
+        if request.method == 'POST':
+            # An admin's login name is tied to ADMIN_EMAIL (it seeds the account at startup), so it is fixed.
+            login_name = user['login_name'] if user['is_admin'] else form.get('login_name', '').strip()
+            name = form.get('name', '').strip()
+            email = form.get('email', '').strip().lower()
+            phone = form.get('phone', '').strip()
+            gender = form.get('gender', '')
+            age_group = form.get('age_group', '')
+            new_password = form.get('new_password', '')
+            errors = []
+            if not user['is_admin'] and not LOGIN_NAME_RE.match(login_name):
+                errors.append('Login name must be 3-30 characters: letters, digits, dot, underscore or hyphen.')
+            if not name or len(name) > 100:
+                errors.append('Name is required (max 100 characters).')
+            if not EMAIL_RE.match(email) or len(email) > 150:
+                errors.append('A valid email address is required.')
+            if not PHONE_RE.match(phone) and not (user['is_admin'] and phone == '-'):
+                errors.append('A valid phone number is required.')
+            if gender not in GENDERS:
+                errors.append('Please select a gender.')
+            if age_group not in AGE_GROUPS:
+                errors.append('Please choose Junior or Senior.')
+            if new_password and len(new_password) < 8:
+                errors.append('A new password must be at least 8 characters (leave empty to keep the current one).')
+            if not errors:
+                try:
+                    db = get_db()
+                    db.execute('UPDATE users SET login_name = ?, name = ?, email = ?, phone = ?, gender = ?, '
+                               'age_group = ? WHERE id = ?', (login_name, name, email, phone, gender, age_group, uid))
+                    if new_password:
+                        db.execute('UPDATE users SET password_hash = ? WHERE id = ?',
+                                   (generate_password_hash(new_password), uid))
+                    db.commit()
+                except sqlite3.IntegrityError:
+                    get_db().rollback()
+                    errors.append('That login name is already taken - please choose another.')
+                else:
+                    flash(f'Saved changes for {name}.' + (' Password was reset.' if new_password else ''), 'success')
+                    return redirect(url_for('admin_users'))
+            for err in errors:
+                flash(err, 'error')
+        return render_template('admin_user_form.html', u=user, form=form, genders=GENDERS, age_groups=AGE_GROUPS)
+
+    @app.post('/admin/users/<int:uid>/delete')
+    @admin_required
+    def admin_delete_user(uid):
+        user = get_user_or_404(uid)
+        if user['is_admin']:
+            flash('Admin accounts cannot be removed here.', 'error')
+            return redirect(url_for('admin_users'))
+        db = get_db()
+        entries = db.execute('SELECT COUNT(*) FROM registrations WHERE user_id = ?', (uid,)).fetchone()[0]
+        db.execute('DELETE FROM users WHERE id = ?', (uid,))     # registrations go with them (ON DELETE CASCADE)
+        db.commit()
+        flash(f'Removed {user["name"]} ({user["login_name"]}) and {entries} registration'
+              f'{"" if entries == 1 else "s"}.', 'success')
+        return redirect(url_for('admin_users'))
 
     return app
 

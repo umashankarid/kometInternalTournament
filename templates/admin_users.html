@@ -1,0 +1,89 @@
+{% extends 'base.html' %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<div class="card-head">
+  <h1>Users <span class="muted" id="user-total">({{ users|length }})</span></h1>
+  <a class="btn secondary" href="{{ url_for('admin_export_all') }}">⬇ Export all (Excel)</a>
+</div>
+
+<div class="filters card">
+  <label class="grow">Find a player
+    <input type="search" id="f-q" placeholder="Name, login name, email or phone" autocomplete="off" autofocus>
+  </label>
+  <label>Age group
+    <select id="f-age"><option value="">All</option>
+      {% for ag in age_groups %}<option value="{{ ag }}">{{ ag }}</option>{% endfor %}</select>
+  </label>
+  <label>Gender
+    <select id="f-gender"><option value="">All</option>
+      {% for g in genders %}<option value="{{ g }}">{{ g }}</option>{% endfor %}</select>
+  </label>
+  <label>Entries
+    <select id="f-entries"><option value="">All</option>
+      <option value="with">Has registrations</option><option value="without">No registrations</option></select>
+  </label>
+</div>
+<p class="muted" id="f-count" aria-live="polite"></p>
+
+<div class="table-wrap">
+<table id="users-table">
+  <thead><tr><th>Name</th><th>Login name</th><th>Email</th><th>Phone</th><th>Gender</th><th>Age group</th>
+    <th>Entries</th><th>Joined</th><th></th></tr></thead>
+  <tbody>
+  {% for u in users %}
+    <tr data-search="{{ (u['name'] ~ ' ' ~ u['login_name'] ~ ' ' ~ u['email'] ~ ' ' ~ u['phone'])|lower }}"
+        data-age="{{ u['age_group'] }}" data-gender="{{ u['gender'] }}" data-entries="{{ u['entries'] }}">
+      <td>{{ u['name'] }} {% if u['is_admin'] %}<span class="badge">Admin</span>{% endif %}</td>
+      <td>{{ u['login_name'] }}</td>
+      <td>{{ u['email'] }}</td>
+      <td>{{ u['phone'] }}</td>
+      <td>{{ u['gender'] }}</td>
+      <td>{{ u['age_group'] }}</td>
+      <td>{{ u['entries'] }}</td>
+      <td class="nowrap">{{ u['created_at'][:10] }}</td>
+      <td class="nowrap">
+        <a class="btn small secondary" href="{{ url_for('admin_edit_user', uid=u['id']) }}">Edit</a>
+        {% if not u['is_admin'] %}
+        <form method="post" action="{{ url_for('admin_delete_user', uid=u['id']) }}" class="inline"
+              data-confirm="Remove {{ u['name'] }} ({{ u['login_name'] }}) and their {{ u['entries'] }} registration(s)? This cannot be undone."
+              onsubmit="return confirm(this.dataset.confirm);">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          <button class="btn outline-danger small" type="submit">Remove</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted" id="f-empty" hidden>No users match these filters.</p>
+
+<script>
+(function () {
+  var q = document.getElementById('f-q'), age = document.getElementById('f-age'),
+      gender = document.getElementById('f-gender'), entries = document.getElementById('f-entries'),
+      rows = Array.prototype.slice.call(document.querySelectorAll('#users-table tbody tr')),
+      count = document.getElementById('f-count'), empty = document.getElementById('f-empty');
+
+  function apply() {
+    var terms = q.value.toLowerCase().split(/\s+/).filter(Boolean), shown = 0;
+    rows.forEach(function (tr) {
+      var hay = tr.dataset.search;
+      var ok = terms.every(function (t) { return hay.indexOf(t) !== -1; }) &&
+               (!age.value || tr.dataset.age === age.value) &&
+               (!gender.value || tr.dataset.gender === gender.value) &&
+               (!entries.value || (entries.value === 'with') === (Number(tr.dataset.entries) > 0));
+      tr.hidden = !ok;
+      if (ok) { shown++; }
+    });
+    count.textContent = shown === rows.length ? '' : 'Showing ' + shown + ' of ' + rows.length + ' users';
+    empty.hidden = shown !== 0 || rows.length === 0;
+  }
+  var preset = new URLSearchParams(window.location.search).get('q');   // /admin/users?q=anna deep link
+  if (preset) { q.value = preset; }
+  [q, age, gender, entries].forEach(function (el) { el.addEventListener('input', apply); el.addEventListener('change', apply); });
+  apply();
+})();
+</script>
+{% endblock %}

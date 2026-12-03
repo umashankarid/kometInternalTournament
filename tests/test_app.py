@@ -42,13 +42,17 @@ def post(client, path, data=None, page='/login', **kw):
     return client.post(path, data=data, **kw)
 
 
-def login(client, email, password):
-    return post(client, '/login', {'email': email, 'password': password})
+def login(client, login_name, password):
+    return post(client, '/login', {'login_name': login_name, 'password': password})
 
 
-def signup(client, email='p1@example.com', name='Player One', age_group='Senior'):
+def lname(email):
+    return email.split('@')[0] + '_user'
+
+
+def signup(client, email='p1@example.com', name='Player One', age_group='Senior', login_name=None):
     return post(client, '/register', {
-        'name': name, 'email': email, 'phone': '+46 70 123 4567', 'gender': 'Female',
+        'login_name': login_name or lname(email), 'name': name, 'email': email, 'phone': '+46 70 123 4567', 'gender': 'Female',
         'age_group': age_group, 'password': 'password1', 'password2': 'password1'}, page='/register')
 
 
@@ -93,14 +97,46 @@ def test_csrf_required(client):
     assert client.post('/login', data={'email': 'a@b.c', 'password': 'x'}).status_code == 400
 
 
-def test_signup_validation_and_duplicate(client):
-    bad = post(client, '/register', {'name': '', 'email': 'nope', 'phone': 'x', 'gender': '', 'age_group': 'Teen',
-                                     'password': 'short', 'password2': 'other'}, page='/register')
-    assert bad.status_code == 200
+def test_signup_validation(client):
+    bad = post(client, '/register', {'login_name': 'a b', 'name': '', 'email': 'nope', 'phone': 'x', 'gender': '',
+                                     'age_group': 'Teen', 'password': 'short', 'password2': 'other'}, page='/register')
+    assert bad.status_code == 200 and b'Login name must be' in bad.data
     assert signup(client).status_code == 302
+
+
+def test_email_and_phone_can_be_shared_but_login_name_cannot(client):
+    """A parent can register several children with the same email/phone, each with their own login name."""
+    assert signup(client, 'parent@example.com', 'Child One', login_name='child_one').status_code == 302
     post(client, '/logout')
-    dup = signup(client)
-    assert dup.status_code == 200 and b'already exists' in dup.data
+    assert signup(client, 'parent@example.com', 'Child Two', login_name='child_two').status_code == 302
+    post(client, '/logout')
+    dup = signup(client, 'parent@example.com', 'Child Three', login_name='CHILD_ONE')   # case-insensitive
+    assert dup.status_code == 200 and b'already taken' in dup.data
+    import sqlite3
+    conn = sqlite3.connect(client.application.config['DB_PATH'])
+    assert conn.execute("SELECT COUNT(*) FROM users WHERE email='parent@example.com'").fetchone()[0] == 2
+    conn.close()
+
+
+def test_login_uses_login_name_not_email(client):
+    signup(client, 'p1@example.com', login_name='player_one')
+    post(client, '/logout')
+    assert login(client, 'p1@example.com', 'password1').status_code == 200          # email is not a login
+    assert login(client, 'PLAYER_ONE', 'password1').status_code == 302               # login name, any case
+    assert client.get('/my').status_code == 200
+
+
+def test_login_name_availability_endpoint(client):
+    signup(client, 'p1@example.com', login_name='taken_name')
+    post(client, '/logout')
+    ok = client.get('/api/login-name-available?name=free_name').get_json()
+    assert ok == {'valid': True, 'available': True, 'message': '"free_name" is available.'}
+    taken = client.get('/api/login-name-available?name=TAKEN_name').get_json()
+    assert taken['valid'] and not taken['available'] and 'already taken' in taken['message']
+    for bad in ('ab', 'has space', 'x' * 31, 'semi;colon', ''):
+        r = client.get('/api/login-name-available', query_string={'name': bad}).get_json()
+        assert r['valid'] is False and r['available'] is False
+    assert b'login-status' in client.get('/register').data
 
 
 def test_non_admin_forbidden_and_anonymous_redirected(client):
@@ -249,7 +285,7 @@ def test_signup_has_junior_senior_and_no_dob(client):
     assert signup(client, 'jr@example.com', 'Kid', age_group='Junior').status_code == 302
     import sqlite3
     conn = sqlite3.connect(client.application.config['DB_PATH'])
-    assert conn.execute("SELECT age_group FROM users WHERE email='jr@example.com'").fetchone()[0] == 'Junior'
+    assert conn.execute("SELECT age_group FROM users WHERE login_name='jr_user'").fetchone()[0] == 'Junior'
     conn.close()
 
 
@@ -385,7 +421,7 @@ def test_admin_can_switch_existing_tournament_to_americano_and_back(app, client)
     assert 'Americano' in client.get('/admin').get_data(as_text=True)
 
     post(client, '/logout')
-    login(client, 'p1@example.com', 'password1')
+    login(client, 'p1_user', 'password1')
     assert 'name="partner_name"' not in client.get(f'/tournament/{tid}').get_data(as_text=True)
     post(client, f'/tournament/{tid}/register', {'category_id': cats['Doubles'], 'partner_name': 'X'},
          page=f'/tournament/{tid}')
@@ -519,3 +555,169 @@ def test_page_shows_one_entry_per_type_state(app, client):
     # the other singles category offers no Register form any more
     assert html.count(f'name="category_id" value="{cats["Singles B"]}"') == 0
     assert html.count(f'name="category_id" value="{cats["Doubles B"]}"') == 1   # doubles still open
+
+
+# ------------------------------------------------ migration safety: login_name rebuild
+def test_migration_keeps_registrations_and_lets_accounts_share_email(tmp_path):
+    """The users table is rebuilt to drop UNIQUE(email). Registrations must survive and old logins keep working."""
+    import sqlite3
+    from werkzeug.security import generate_password_hash
+    path = tmp_path / 'tournaments.db'
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        PRAGMA foreign_keys=ON;
+        CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE COLLATE NOCASE, phone TEXT NOT NULL, gender TEXT NOT NULL,
+            dob TEXT NOT NULL DEFAULT '', age_group TEXT NOT NULL DEFAULT 'Senior', password_hash TEXT NOT NULL,
+            is_admin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+        CREATE TABLE tournaments (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL, registration_deadline TEXT NOT NULL, cancellation_deadline TEXT NOT NULL,
+            format TEXT NOT NULL DEFAULT 'standard', created_at TEXT NOT NULL);
+        CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE, name TEXT NOT NULL,
+            type TEXT NOT NULL CHECK (type IN ('singles','doubles','mixed')), UNIQUE (tournament_id, name));
+        CREATE TABLE registrations (id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            partner_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, UNIQUE (category_id, user_id));
+    """)
+    pw = generate_password_hash('oldpassword1')
+    conn.execute("INSERT INTO users (name,email,phone,gender,password_hash,created_at) "
+                 "VALUES ('Old Player','old@example.com','070123456','Male',?,'now')", (pw,))
+    conn.execute("INSERT INTO tournaments (name,start_date,end_date,registration_deadline,cancellation_deadline,"
+                 "created_at) VALUES ('T','2030-01-02','2030-01-03','2030-01-01','2030-01-01','now')")
+    conn.execute("INSERT INTO categories (tournament_id,name,type) VALUES (1,'Singles','singles')")
+    conn.execute("INSERT INTO registrations (category_id,user_id,created_at) VALUES (1,1,'now')")
+    conn.commit()
+    conn.close()
+
+    app = create_app({'DATA_DIR': str(tmp_path), 'SECRET_KEY': 't', 'ADMIN_EMAIL': ADMIN[0],
+                      'ADMIN_PASSWORD': ADMIN[1]})
+    create_app({'DATA_DIR': str(tmp_path), 'SECRET_KEY': 't', 'ADMIN_EMAIL': ADMIN[0],
+                'ADMIN_PASSWORD': ADMIN[1]})                                        # second start: no-op
+    conn = sqlite3.connect(path)
+    assert conn.execute('SELECT COUNT(*) FROM registrations').fetchone()[0] == 1        # not cascade-deleted
+    assert conn.execute('SELECT login_name FROM users WHERE name="Old Player"').fetchone()[0] == 'old@example.com'
+    assert conn.execute('SELECT COUNT(*) FROM users WHERE is_admin = 1').fetchone()[0] == 1
+    assert conn.execute("PRAGMA foreign_key_list(registrations)").fetchall()           # FKs still point at users
+    conn.close()
+
+    c = app.test_client()
+    assert login(c, 'old@example.com', 'oldpassword1').status_code == 302              # old email = login name
+    assert 'Singles' in c.get('/my').get_data(as_text=True)                             # their entry is still there
+    post(c, '/logout')
+    assert signup(c, 'old@example.com', 'Sibling', login_name='sibling_one').status_code == 302   # shared email now OK
+
+
+# ------------------------------------------------------------------ admin: users tab
+def _admin_with_users(client):
+    signup(client, 'anna@example.com', 'Anna Berg', age_group='Junior', login_name='anna_b')
+    post(client, '/logout')
+    signup(client, 'erik@example.com', "Erik O'Neil", login_name='erik_o')
+    post(client, '/logout')
+    login(client, *ADMIN)
+
+
+def test_users_tab_is_admin_only_and_linked_in_nav(client):
+    assert client.get('/admin/users').status_code == 302
+    signup(client)
+    assert client.get('/admin/users').status_code == 403
+    assert '/admin/users' not in client.get('/').get_data(as_text=True)
+    post(client, '/logout')
+    login(client, *ADMIN)
+    assert '/admin/users' in client.get('/').get_data(as_text=True)
+
+
+def test_users_tab_lists_everyone_with_filter_hooks(client):
+    _admin_with_users(client)
+    html = client.get('/admin/users').get_data(as_text=True)
+    for needle in ('Anna Berg', 'anna_b', 'erik@example.com', 'Erik O&#39;Neil', 'id="f-q"', 'id="f-age"',
+                   'data-search="anna berg anna_b anna@example.com'):
+        assert needle in html, needle
+    assert 'Remove Erik O&#39;Neil (erik_o)' in html            # confirm text lives in data-confirm, not inline JS
+
+
+def test_admin_can_edit_user_and_reset_password(app, client):
+    _admin_with_users(client)
+    uid = _uid(app, 'anna_b')
+    r = post(client, f'/admin/users/{uid}/edit', {
+        'login_name': 'anna_berg', 'name': 'Anna Berg', 'email': 'new@example.com', 'phone': '0709998888',
+        'gender': 'Female', 'age_group': 'Senior', 'new_password': 'brandnewpass1'}, page=f'/admin/users/{uid}/edit')
+    assert r.status_code == 302
+    html = client.get('/admin/users').get_data(as_text=True)
+    assert 'anna_berg' in html and 'new@example.com' in html and 'anna_b<' not in html
+    post(client, '/logout')
+    assert login(client, 'anna_berg', 'brandnewpass1').status_code == 302
+    post(client, '/logout')
+    assert login(client, 'anna_berg', 'password1').status_code == 200           # old password no longer works
+
+
+def test_edit_user_keeps_password_when_left_empty_and_rejects_taken_login_name(app, client):
+    _admin_with_users(client)
+    uid = _uid(app, 'anna_b')
+    base = {'name': 'Anna Berg', 'email': 'anna@example.com', 'phone': '0701234567', 'gender': 'Female',
+            'age_group': 'Junior', 'new_password': ''}
+    clash = post(client, f'/admin/users/{uid}/edit', dict(base, login_name='ERIK_O'), page=f'/admin/users/{uid}/edit')
+    assert clash.status_code == 200 and b'already taken' in clash.data
+    ok = post(client, f'/admin/users/{uid}/edit', dict(base, login_name='anna_b'), page=f'/admin/users/{uid}/edit')
+    assert ok.status_code == 302
+    post(client, '/logout')
+    assert login(client, 'anna_b', 'password1').status_code == 302               # password unchanged
+
+
+def test_admin_account_login_name_is_locked_and_cannot_be_removed(app, client):
+    login(client, *ADMIN)
+    aid = _uid(app, ADMIN[0])
+    post(client, f'/admin/users/{aid}/edit', {
+        'login_name': 'hacked', 'name': 'Admin', 'email': ADMIN[0], 'phone': '-', 'gender': 'Other',
+        'age_group': 'Senior', 'new_password': ''}, page=f'/admin/users/{aid}/edit')
+    assert _uid(app, ADMIN[0]) == aid and _uid(app, 'hacked') is None            # login name unchanged
+    r = post(client, f'/admin/users/{aid}/delete', page='/admin/users', follow_redirects=True)
+    assert b'cannot be removed' in r.data and _uid(app, ADMIN[0]) == aid
+
+
+def test_admin_can_remove_user_and_their_registrations(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client)
+    cats = category_ids(app, tid)
+    post(client, '/logout')
+    signup(client, 'gone@example.com', 'Gone Player', login_name='gone_p')
+    post(client, f'/tournament/{tid}/register', {'category_id': cats['Singles']}, page=f'/tournament/{tid}')
+    post(client, '/logout')
+    signup(client, 'stay@example.com', 'Stay Player', login_name='stay_p')
+    post(client, f'/tournament/{tid}/register', {'category_id': cats['Singles']}, page=f'/tournament/{tid}')
+    post(client, '/logout')
+    login(client, *ADMIN)
+    uid = _uid(app, 'gone_p')
+    r = post(client, f'/admin/users/{uid}/delete', page='/admin/users', follow_redirects=True)
+    assert b'Removed Gone Player' in r.data and b'1 registration.' in r.data
+    assert _uid(app, 'gone_p') is None and _count(app, 'gone@example.com') == 0
+    assert _count(app, 'stay@example.com') == 1                                    # others untouched
+    post(client, '/logout')
+    assert login(client, 'gone_p', 'password1').status_code == 200                 # can no longer log in
+
+
+def test_removed_user_with_open_session_is_logged_out(app, client):
+    signup(client, 'live@example.com', 'Live', login_name='live_u')
+    uid = _uid(app, 'live_u')
+    import sqlite3
+    conn = sqlite3.connect(app.config['DB_PATH'])
+    conn.execute('PRAGMA foreign_keys=ON'); conn.execute('DELETE FROM users WHERE id = ?', (uid,)); conn.commit(); conn.close()
+    assert client.get('/my').status_code == 302
+
+
+def _uid(app, login_name):
+    import sqlite3
+    conn = sqlite3.connect(app.config['DB_PATH'])
+    row = conn.execute('SELECT id FROM users WHERE login_name = ?', (login_name,)).fetchone()
+    conn.close()
+    return row[0] if row else None
+
+
+def test_apostrophe_in_category_name_does_not_break_confirm_dialog(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client)
+    post(client, f'/admin/tournament/{tid}/categories', {'name': "Men's Singles", 'type': 'singles'},
+         page=f'/admin/tournament/{tid}')
+    html = client.get(f'/admin/tournament/{tid}').get_data(as_text=True)
+    assert 'data-confirm="Delete category Men&#39;s Singles' in html and "confirm('Delete category Men" not in html

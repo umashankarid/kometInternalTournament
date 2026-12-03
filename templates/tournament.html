@@ -22,7 +22,8 @@
         <span class="pill ok">✓ Registered</span>
         {% if t['cancellation_open'] %}
           <form method="post" action="{{ url_for('cancel_registration', rid=reg['id']) }}" class="inline"
-                onsubmit="return confirm('Cancel your registration for {{ c['name']|e }}?');">
+                data-confirm="Cancel your registration for {{ c['name'] }}?"
+                onsubmit="return confirm(this.dataset.confirm);">
             <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
             <input type="hidden" name="back" value="tournament">
             <button class="btn outline-danger small" type="submit">Cancel</button>

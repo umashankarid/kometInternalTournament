@@ -5,6 +5,12 @@
   <h1>Create your account</h1>
   <form method="post" autocomplete="on">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>Login name
+      <input id="login_name" name="login_name" required minlength="3" maxlength="30" pattern="[A-Za-z0-9._\-]{3,30}"
+             autocomplete="username" autocapitalize="none" spellcheck="false" value="{{ form.get('login_name', '') }}">
+      <span id="login-status" class="field-status" role="status" aria-live="polite">
+        Choose a unique name you will use to log in.</span>
+    </label>
     <label>Full name
       <input name="name" required maxlength="100" value="{{ form.get('name', '') }}" autocomplete="name">
     </label>
@@ -13,6 +19,8 @@
     </label>
     <label>Phone number
       <input type="tel" name="phone" required maxlength="20" value="{{ form.get('phone', '') }}" autocomplete="tel">
+      <span class="field-status hint">Email and phone can be shared, for example by a parent registering several
+        children. Each child needs their own login name.</span>
     </label>
     <label>Gender
       <select name="gender" required>
@@ -40,4 +48,38 @@
   </form>
   <p class="muted">Already registered? <a href="{{ url_for('login') }}">Log in</a></p>
 </div>
+<script>
+(function () {
+  var input = document.getElementById('login_name');
+  var status = document.getElementById('login-status');
+  var defaultText = status.textContent;
+  var timer = null, seq = 0;
+
+  function show(kind, text) {
+    status.className = 'field-status' + (kind ? ' ' + kind : '');
+    status.textContent = text;
+    input.classList.remove('ok', 'bad');
+    if (kind === 'ok' || kind === 'bad') { input.classList.add(kind); }
+  }
+
+  function check() {
+    var name = input.value.trim();
+    if (!name) { show('', defaultText); return; }
+    var mine = ++seq;                                   // ignore answers that arrive out of order
+    show('', 'Checking…');
+    fetch('{{ url_for("login_name_available") }}?name=' + encodeURIComponent(name), {headers: {'Accept': 'application/json'}})
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (mine !== seq) { return; }
+        if (!d.valid) { show('bad', d.message); }
+        else if (d.available) { show('ok', '✓ ' + d.message); }
+        else { show('bad', '✗ ' + d.message + ' Please choose another.'); }
+      })
+      .catch(function () { if (mine === seq) { show('', 'Could not check right now - it will be checked when you sign up.'); } });
+  }
+
+  input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(check, 350); });
+  if (input.value) { check(); }
+})();
+</script>
 {% endblock %}

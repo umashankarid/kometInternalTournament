@@ -57,7 +57,8 @@
     <h3>{{ c['name'] }} <span class="badge {{ c['type'] }}">{{ c['type'] }}</span>
       <span class="muted">({{ by_cat[c['id']]|length }})</span></h3>
     <form method="post" action="{{ url_for('admin_delete_category', cid=c['id']) }}" class="inline"
-          onsubmit="return confirm('Delete category {{ c['name']|e }} and its registrations?');">
+          data-confirm="Delete category {{ c['name'] }} and its registrations?"
+          onsubmit="return confirm(this.dataset.confirm);">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <button class="btn danger small" type="submit">Delete category</button>
     </form>
@@ -65,12 +66,13 @@
   {% if by_cat[c['id']] %}
   <div class="table-wrap">
   <table>
-    <thead><tr><th>Player</th><th>Gender</th><th>Age group</th><th>Email</th><th>Phone</th>
+    <thead><tr><th>Player</th><th>Login name</th><th>Gender</th><th>Age group</th><th>Email</th><th>Phone</th>
       {% if c['type'] != 'singles' %}<th>Partner</th>{% endif %}<th>Registered</th><th></th></tr></thead>
     <tbody>
     {% for e in by_cat[c['id']] %}
       <tr>
         <td>{{ e.row['player'] }}</td>
+        <td>{{ e.row['login_name'] }}</td>
         <td>{{ e.row['gender'] }}</td>
         <td>{{ e.row['age_group'] }}</td>
         <td>{{ e.row['email'] }}</td>

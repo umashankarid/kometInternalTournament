@@ -5,8 +5,10 @@ Web app for internal Komet badminton tournaments.
 - **Admin**: create/edit/delete tournaments (name, dates, registration deadline, cancellation deadline), add
   categories (Singles, Doubles, Mixed, or any custom name with a type), view registrations as a table and
   export to Excel (per tournament, or everything incl. a Users sheet).
-- **Players**: sign up (name, email, phone, gender, date of birth), browse tournaments, register for
-  categories. For Doubles/Mixed the partner name is optional - leave it empty to be "open to any partner".
+- **Players**: sign up with a unique **login name** (checked live: green = free, red = taken), name, email, phone,
+  gender and Junior/Senior. Email and phone may be shared, so a parent can register several children, each with
+  their own login name. Players browse tournaments and register for categories (one Singles, one Doubles and one
+  Mixed per tournament). For Doubles/Mixed the partner name is optional - leave it empty to be "open to any partner".
   Players can cancel until the cancellation deadline. Registration closes after the registration deadline.
 - The Excel export contains DOB and **age at tournament start** for later age separation.
 
@@ -24,8 +26,8 @@ Stack: Flask + SQLite (single container, no Node build), gunicorn. Same shape as
    database (`tournaments.db`) and the generated secret key. Without it, data is lost on redeploy.
 5. Health check path: `/api/health`.
 
-Log in with `ADMIN_EMAIL` / `ADMIN_PASSWORD` to reach the **Admin** menu. If a normal user already
-registered with `ADMIN_EMAIL`, that user is promoted to admin on startup (their password is kept).
+Log in with `ADMIN_EMAIL` as the **login name** and `ADMIN_PASSWORD` to reach the admin menus. If an account whose login name equals
+`ADMIN_EMAIL` already exists, it is promoted to admin on startup (its password is kept).
 
 ## Run locally
 

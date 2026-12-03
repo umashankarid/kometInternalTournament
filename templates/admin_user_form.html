@@ -1,0 +1,51 @@
+{% extends 'base.html' %}
+{% block title %}Edit {{ u['name'] }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('admin_users') }}">← All users</a></p>
+<div class="card narrow">
+  <h1>Edit user</h1>
+  <form method="post" autocomplete="off">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>Login name
+      {% if u['is_admin'] %}
+        <input value="{{ u['login_name'] }}" disabled>
+        <span class="field-status hint">Admin login name is tied to ADMIN_EMAIL and cannot be changed here.</span>
+      {% else %}
+        <input name="login_name" required minlength="3" maxlength="30" pattern="[A-Za-z0-9._\-]{3,30}"
+               autocapitalize="none" spellcheck="false" value="{{ form.get('login_name', '') }}">
+      {% endif %}
+    </label>
+    <label>Full name
+      <input name="name" required maxlength="100" value="{{ form.get('name', '') }}">
+    </label>
+    <label>Email
+      <input type="email" name="email" required maxlength="150" value="{{ form.get('email', '') }}">
+    </label>
+    <label>Phone number
+      <input type="tel" name="phone" required maxlength="20" value="{{ form.get('phone', '') }}">
+    </label>
+    <label>Gender
+      <select name="gender" required>
+        {% for g in genders %}<option value="{{ g }}" {{ 'selected' if form.get('gender') == g }}>{{ g }}</option>{% endfor %}
+      </select>
+    </label>
+    <fieldset class="choice">
+      <legend>Age group</legend>
+      {% for ag in age_groups %}
+        <label class="radio">
+          <input type="radio" name="age_group" value="{{ ag }}" required {{ 'checked' if form.get('age_group') == ag }}>
+          <span><strong>{{ ag }}</strong> {% if ag == 'Junior' %}— below 18 years{% else %}— 18 years or older{% endif %}</span>
+        </label>
+      {% endfor %}
+    </fieldset>
+    <label>Reset password <span class="muted">(optional)</span>
+      <input type="password" name="new_password" minlength="8" autocomplete="new-password"
+             placeholder="Leave empty to keep the current password">
+    </label>
+    <div class="actions">
+      <button class="btn" type="submit">Save changes</button>
+      <a class="btn secondary" href="{{ url_for('admin_users') }}">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

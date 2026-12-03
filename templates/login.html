@@ -5,8 +5,9 @@
   <h1>Log in</h1>
   <form method="post">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <label>Email
-      <input type="email" name="email" required autocomplete="email" value="{{ request.form.get('email', '') }}">
+    <label>Login name
+      <input name="login_name" required autocomplete="username" autocapitalize="none" spellcheck="false"
+             value="{{ request.form.get('login_name', '') }}">
     </label>
     <label>Password
       <input type="password" name="password" required autocomplete="current-password">
