@@ -32,6 +32,8 @@
         {% endif %}
       {% elif not t['registration_open'] %}
         <span class="pill closed">Closed</span>
+      {% elif c['type'] in taken %}
+        <span class="pill closed" title="Cancel your entry in {{ taken[c['type']] }} to switch">One entry per type</span>
       {% elif current_user %}
         <form method="post" action="{{ url_for('register_category', tid=t['id']) }}" class="register-form">
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -82,6 +84,10 @@
 
 {% set singles = categories | selectattr('type', 'equalto', 'singles') | list %}
 {% set doubles = categories | rejectattr('type', 'equalto', 'singles') | list %}
+
+{% if t['registration_open'] and categories %}
+  <p class="rule-note">You can enter one Singles, one Doubles and one Mixed category in each tournament.</p>
+{% endif %}
 
 {% if singles %}
   <h2 class="group-title">Singles</h2>

@@ -422,3 +422,100 @@ def test_registration_page_groups_singles_and_doubles(app, client):
     assert 'Mixed Doubles' in doubles_block and 'Singles' not in doubles_block
     assert singles_block.count('name="partner_name"') == 0       # singles never ask for a partner
     assert doubles_block.count('name="partner_name"') >= 2       # standard doubles/mixed do
+
+
+# ------------------------------------------------- one entry per type per tournament
+def _setup_two_of_each(app, client, name='Limits Cup'):
+    login(client, *ADMIN)
+    tid = make_tournament(client, name=name)
+    for cname, ctype in (('Singles B', 'singles'), ('Doubles B', 'doubles'), ('Mixed B', 'mixed')):
+        post(client, f'/admin/tournament/{tid}/categories', {'name': cname, 'type': ctype},
+             page=f'/admin/tournament/{tid}')
+    cats = category_ids(app, tid)
+    post(client, '/logout')
+    return tid, cats
+
+
+def _count(app, email='p1@example.com'):
+    import sqlite3
+    conn = sqlite3.connect(app.config['DB_PATH'])
+    n = conn.execute('SELECT COUNT(*) FROM registrations r JOIN users u ON u.id = r.user_id '
+                     'WHERE u.email = ?', (email,)).fetchone()[0]
+    conn.close()
+    return n
+
+
+def test_only_one_singles_category(app, client):
+    tid, cats = _setup_two_of_each(app, client)
+    signup(client)
+    page = f'/tournament/{tid}'
+    post(client, f'{page}/register', {'category_id': cats['Singles']}, page=page)
+    r = post(client, f'{page}/register', {'category_id': cats['Singles B']}, page=page, follow_redirects=True)
+    assert b'only enter one Singles' in r.data and b'Singles' in r.data
+    assert _count(app) == 1
+
+
+def test_only_one_doubles_and_one_mixed_category(app, client):
+    tid, cats = _setup_two_of_each(app, client)
+    signup(client)
+    page = f'/tournament/{tid}'
+    post(client, f'{page}/register', {'category_id': cats['Doubles']}, page=page)
+    r = post(client, f'{page}/register', {'category_id': cats['Doubles B']}, page=page, follow_redirects=True)
+    assert b'only enter one Doubles' in r.data
+    post(client, f'{page}/register', {'category_id': cats['Mixed Doubles']}, page=page)
+    r = post(client, f'{page}/register', {'category_id': cats['Mixed B']}, page=page, follow_redirects=True)
+    assert b'only enter one Mixed' in r.data
+    assert _count(app) == 2          # one doubles + one mixed
+
+
+def test_one_of_each_type_is_allowed_together(app, client):
+    tid, cats = _setup_two_of_each(app, client)
+    signup(client)
+    page = f'/tournament/{tid}'
+    for name in ('Singles', 'Doubles', 'Mixed Doubles'):
+        post(client, f'{page}/register', {'category_id': cats[name]}, page=page)
+    assert _count(app) == 3
+
+
+def test_limit_is_per_tournament_and_cancel_frees_the_slot(app, client):
+    tid, cats = _setup_two_of_each(app, client)
+    login(client, *ADMIN)
+    tid2 = make_tournament(client, name='Other Cup')
+    cats2 = category_ids(app, tid2)
+    post(client, '/logout')
+    signup(client)
+    post(client, f'/tournament/{tid}/register', {'category_id': cats['Singles']}, page=f'/tournament/{tid}')
+    post(client, f'/tournament/{tid2}/register', {'category_id': cats2['Singles']}, page=f'/tournament/{tid2}')
+    assert _count(app) == 2          # same type, different tournaments -> fine
+
+    import sqlite3
+    conn = sqlite3.connect(app.config['DB_PATH'])
+    rid = conn.execute('SELECT id FROM registrations WHERE category_id = ?', (cats['Singles'],)).fetchone()[0]
+    conn.close()
+    post(client, f'/registration/{rid}/cancel', page='/my')
+    post(client, f'/tournament/{tid}/register', {'category_id': cats['Singles B']}, page=f'/tournament/{tid}')
+    assert _count(app) == 2          # switched to Singles B after cancelling
+
+
+def test_limit_applies_to_each_user_separately(app, client):
+    tid, cats = _setup_two_of_each(app, client)
+    signup(client, 'a@example.com', 'A')
+    post(client, f'/tournament/{tid}/register', {'category_id': cats['Singles']}, page=f'/tournament/{tid}')
+    post(client, '/logout')
+    signup(client, 'b@example.com', 'B')
+    post(client, f'/tournament/{tid}/register', {'category_id': cats['Singles']}, page=f'/tournament/{tid}')
+    assert _count(app, 'a@example.com') == 1 and _count(app, 'b@example.com') == 1
+
+
+def test_page_shows_one_entry_per_type_state(app, client):
+    tid, cats = _setup_two_of_each(app, client)
+    signup(client)
+    page = f'/tournament/{tid}'
+    html = client.get(page).get_data(as_text=True)
+    assert 'one Singles, one Doubles and one Mixed' in html and 'One entry per type' not in html
+    post(client, f'{page}/register', {'category_id': cats['Singles']}, page=page)
+    html = client.get(page).get_data(as_text=True)
+    assert 'One entry per type' in html                      # the other singles row is locked
+    # the other singles category offers no Register form any more
+    assert html.count(f'name="category_id" value="{cats["Singles B"]}"') == 0
+    assert html.count(f'name="category_id" value="{cats["Doubles B"]}"') == 1   # doubles still open

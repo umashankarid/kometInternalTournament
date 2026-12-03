@@ -83,3 +83,4 @@ label.radio input { width: auto; margin-top: 3px; }
   .register-form input, .register-form .btn { width: 100%; }
   .hero h1 { font-size: 22px; }
 }
+.rule-note { color: var(--muted); font-size: 14px; margin: 18px 0 -10px; }

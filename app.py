@@ -76,6 +76,7 @@ CREATE INDEX IF NOT EXISTS idx_registrations_category ON registrations(category_
 CATEGORY_TYPES = ('singles', 'doubles', 'mixed')
 GENDERS = ('Male', 'Female', 'Other')
 AGE_GROUPS = ('Junior', 'Senior')          # Junior = below 18
+TYPE_LABELS = {'singles': 'Singles', 'doubles': 'Doubles', 'mixed': 'Mixed doubles'}
 TOURNAMENT_FORMATS = (('standard', 'Standard (players pick their own partner)'),
                       ('americano', 'Americano (partners are drawn, no partner needed)'))
 DEFAULT_CATEGORIES = (('Singles', 'singles'), ('Doubles', 'doubles'), ('Mixed Doubles', 'mixed'))
@@ -491,12 +492,16 @@ def create_app(test_config=None):
             'SELECT c.*, (SELECT COUNT(*) FROM registrations r WHERE r.category_id = c.id) AS entries '
             'FROM categories c WHERE c.tournament_id = ? ORDER BY c.name', (tid,)).fetchall()
         mine = {}
+        taken = {}          # category type -> name of the category this user already entered
         if g.user:
             for r in get_db().execute(
-                    'SELECT r.* FROM registrations r JOIN categories c ON c.id = r.category_id '
+                    'SELECT r.*, c.type AS ctype, c.name AS cname FROM registrations r '
+                    'JOIN categories c ON c.id = r.category_id '
                     'WHERE c.tournament_id = ? AND r.user_id = ?', (tid, g.user['id'])).fetchall():
                 mine[r['category_id']] = r
-        return render_template('tournament.html', t=t, categories=categories, mine=mine)
+                taken[r['ctype']] = r['cname']
+        return render_template('tournament.html', t=t, categories=categories, mine=mine, taken=taken,
+                               type_labels=TYPE_LABELS)
 
     @app.post('/tournament/<int:tid>/register')
     @login_required
@@ -514,13 +519,30 @@ def create_app(test_config=None):
         partner = ' '.join(request.form.get('partner_name', '').split())[:100]
         if cat['type'] == 'singles' or t['americano']:
             partner = ''     # singles: no partner; Americano: partners are drawn, never asked
+        db = get_db()
         try:
-            db = get_db()
+            # BEGIN IMMEDIATE makes check-then-insert atomic across gunicorn workers.
+            db.execute('BEGIN IMMEDIATE')
+            # One entry per type (singles / doubles / mixed) per tournament.
+            held = db.execute(
+                'SELECT c.id, c.name FROM registrations r JOIN categories c ON c.id = r.category_id '
+                'WHERE r.user_id = ? AND c.tournament_id = ? AND c.type = ?',
+                (g.user['id'], tid, cat['type'])).fetchone()
+            if held is not None:
+                db.rollback()
+                if held['id'] == cat['id']:
+                    flash('You are already registered for this category.', 'error')
+                else:
+                    flash(f'You can only enter one {TYPE_LABELS[cat["type"]]} category per tournament - '
+                          f'you are already registered for {held["name"]}. Cancel that entry first to switch.',
+                          'error')
+                return redirect(url_for('tournament_detail', tid=tid))
             db.execute('INSERT INTO registrations (category_id, user_id, partner_name, created_at) '
                        'VALUES (?, ?, ?, ?)', (cat['id'], g.user['id'], partner, now_iso()))
             db.commit()
             flash(f'Registered for {cat["name"]}.', 'success')
         except sqlite3.IntegrityError:
+            db.rollback()
             flash('You are already registered for this category.', 'error')
         return redirect(url_for('tournament_detail', tid=tid))
 
