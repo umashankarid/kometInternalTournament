@@ -825,7 +825,7 @@ def create_app(test_config=None):
     @admin_required
     def admin_edit_user(uid):
         user = get_user_or_404(uid)
-        form = request.form if request.method == 'POST' else user
+        form = request.form if request.method == 'POST' else dict(user)   # templates use form.get(...)
         if request.method == 'POST':
             # An admin's login name is tied to ADMIN_EMAIL (it seeds the account at startup), so it is fixed.
             login_name = user['login_name'] if user['is_admin'] else form.get('login_name', '').strip()

@@ -721,3 +721,37 @@ def test_apostrophe_in_category_name_does_not_break_confirm_dialog(app, client):
          page=f'/admin/tournament/{tid}')
     html = client.get(f'/admin/tournament/{tid}').get_data(as_text=True)
     assert 'data-confirm="Delete category Men&#39;s Singles' in html and "confirm('Delete category Men" not in html
+
+
+# ------------------------------------------------ every page must at least open (GET smoke tests)
+def test_every_admin_page_opens_without_error(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client)
+    signup(client.application.test_client(), 'smoke@example.com', 'Smoke Test', login_name='smoke_u')
+    uid, aid = _uid(app, 'smoke_u'), _uid(app, ADMIN[0])
+    for path in ('/', '/admin', '/admin/users', f'/admin/users/{uid}/edit', f'/admin/users/{aid}/edit',
+                 '/admin/tournament/new', f'/admin/tournament/{tid}', f'/admin/tournament/{tid}/edit',
+                 '/admin/export.xlsx', f'/admin/tournament/{tid}/export.xlsx', '/login', '/register'):
+        code = client.get(path).status_code
+        assert code in (200, 302), f'{path} -> {code}'
+
+
+def test_edit_user_form_is_prefilled_with_current_values(app, client):
+    _admin_with_users(client)
+    uid = _uid(app, 'anna_b')
+    html = client.get(f'/admin/users/{uid}/edit').get_data(as_text=True)
+    assert 'value="anna_b"' in html and 'value="Anna Berg"' in html and 'value="anna@example.com"' in html
+    assert 'value="Junior" required checked' in html and 'value="Female" selected' in html.replace('  ', ' ') \
+        or 'selected>Female' in html
+    admin_html = client.get(f'/admin/users/{_uid(app, ADMIN[0])}/edit').get_data(as_text=True)
+    assert 'cannot be changed here' in admin_html and 'name="login_name"' not in admin_html
+
+
+def test_every_user_page_opens_without_error(app, client):
+    login(client, *ADMIN)
+    tid = make_tournament(client)
+    post(client, '/logout')
+    signup(client)
+    for path in ('/', f'/tournament/{tid}', '/my', '/login', '/register', '/api/health'):
+        code = client.get(path).status_code
+        assert code in (200, 302), f'{path} -> {code}'
